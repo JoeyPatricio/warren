@@ -25,8 +25,11 @@ cmake --build build
 
 On the Pi, put the MAC address of the workstation's wired network card in `.env`. Wake-on-LAN must be enabled in the workstation's BIOS and on that card.
 
+List the saved scripts for `thump submit <name>` in a file named `scripts`, which git ignores. Each line is a name and then the command's arguments, separated by tabs. The file can be empty.
+
 ```sh
 echo 'WOL_ADDR=aa:bb:cc:dd:ee:ff' > .env
+printf 'build-llama\t./build.sh\t--cuda\n' > scripts
 sh deploy/install.sh
 sudo journalctl -u hutch -f
 ```

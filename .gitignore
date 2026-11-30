@@ -1,3 +1,4 @@
 .env
 build/
 notes.md
+/scripts

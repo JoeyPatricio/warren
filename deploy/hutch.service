@@ -7,6 +7,7 @@ Type=simple
 User=warren
 Group=warren
 EnvironmentFile=/etc/warren/hutch.env
+Environment=SCRIPTS_FILE=/etc/warren/scripts
 ExecStart=/usr/local/bin/hutch
 StateDirectory=warren
 Restart=on-failure

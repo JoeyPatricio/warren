@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <optional>
 #include <sqlite3.h>
 #include <sstream>
@@ -19,8 +20,12 @@
 #include <utility>
 #include <vector>
 
-std::optional<std::int64_t> queue_job(sqlite3 *db,
+using Scripts = std::map<std::string, std::vector<std::string>>;
+
+std::optional<std::int64_t> queue_job(sqlite3 *db, const char *kind,
+                                      const std::string &cwd,
                                       const std::vector<std::string> &job);
+std::string unknown_script(const Scripts &scripts, const std::string &name);
 int send_wol(const char *mac_address);
 
 using Clock = std::chrono::steady_clock;
@@ -41,6 +46,7 @@ struct Server {
   int timer;
   const char *wol_addr;
   sqlite3 *db;
+  const Scripts &scripts;
   std::unordered_map<int, Client> clients;
 };
 
@@ -67,27 +73,59 @@ int arm_timer(int timer, Clock::duration delay) {
   return 0;
 }
 
+// "submit" carries an executable and its arguments, "ask" one prompt, and
+// "script" one saved script name. Each starts with the working directory on
+// the workstation, which is empty for the worker's default.
+std::string handle_submit(const std::string &command,
+                          std::istringstream &request, Server &server) {
+  std::string cwd;
+  std::getline(request, cwd, '\0');
+  std::vector<std::string> job;
+  for (std::string field; std::getline(request, field, '\0');) {
+    job.push_back(std::move(field));
+  }
+  const char *kind = "command";
+  if (command == "script") {
+    if (job.size() != 1) {
+      return "script takes one name";
+    }
+    auto script = server.scripts.find(job[0]);
+    if (script == server.scripts.end()) {
+      return unknown_script(server.scripts, job[0]);
+    }
+    job = script->second;
+  } else if (job.empty() || job[0].empty()) {
+    return command == "ask" ? "no prompt" : "no command to run";
+  } else if (command == "ask") {
+    if (job.size() > 1) {
+      return "ask takes one prompt";
+    }
+    kind = "agent";
+  }
+  std::optional<std::int64_t> id = queue_job(server.db, kind, cwd, job);
+  return id ? "ok " + std::to_string(*id) : "could not queue job";
+}
+
 // NUL separates the command name from its arguments. The reply is "ok", "ok"
 // and a space before a result, or an error message.
-std::string handle_request(const std::string &message, const char *wol_addr,
-                           sqlite3 *db) {
+std::string handle_request(const std::string &message, Server &server) {
   std::istringstream request(message);
   std::string command;
   std::getline(request, command, '\0');
   std::cout << "Command from client: " << command << "\n";
   if (command == "wake") {
-    return send_wol(wol_addr) == 0 ? "ok" : "could not send wake packet";
+    return send_wol(server.wol_addr) == 0 ? "ok" : "could not send wake packet";
   }
-  if (command == "submit") {
-    std::vector<std::string> job;
-    for (std::string arg; std::getline(request, arg, '\0');) {
-      job.push_back(std::move(arg));
+  if (command == "submit" || command == "ask" || command == "script") {
+    return handle_submit(command, request, server);
+  }
+  if (command == "scripts") {
+    std::string names;
+    for (const auto &script : server.scripts) {
+      names += names.empty() ? "" : "\n";
+      names += script.first;
     }
-    if (job.empty() || job[0].empty()) {
-      return "no command to run";
-    }
-    std::optional<std::int64_t> id = queue_job(db, job);
-    return id ? "ok " + std::to_string(*id) : "could not queue job";
+    return names.empty() ? "ok" : "ok " + names;
   }
   std::cerr << "Unknown command: " << command << "\n";
   return "unknown command";
@@ -153,9 +191,9 @@ int read_client(Server &server, int fd, Client &client) {
   }
   std::string reply = client.request.size() > max_request
                           ? "request too large"
-                          : handle_request(client.request, server.wol_addr,
-                                           server.db);
-  // A reply is one short line on an unused send buffer, so it always fits.
+                          : handle_request(client.request, server);
+  // A reply is one short line or the list of saved script names, on an unused
+  // send buffer, so it always fits.
   // Without MSG_NOSIGNAL, a client that already disconnected would kill Hutch.
   if (send(fd, reply.data(), reply.size(), MSG_NOSIGNAL) < 0) {
     std::perror("send");
@@ -193,7 +231,8 @@ int expire_clients(Server &server) {
 
 // Returns 0 after SIGTERM or SIGINT, or -1 on an error. The listener must be
 // nonblocking.
-int run_server(int listener, const char *wol_addr, sqlite3 *db) {
+int run_server(int listener, const char *wol_addr, sqlite3 *db,
+               const Scripts &scripts) {
   sigset_t stop_signals;
   sigemptyset(&stop_signals);
   sigaddset(&stop_signals, SIGTERM);
@@ -221,7 +260,7 @@ int run_server(int listener, const char *wol_addr, sqlite3 *db) {
       watch(epoll, signals) < 0) {
     return -1;
   }
-  Server server{epoll, listener, timer, wol_addr, db, {}};
+  Server server{epoll, listener, timer, wol_addr, db, scripts, {}};
   epoll_event events[16];
   while (true) {
     int count = epoll_wait(epoll, events, std::size(events), -1);
