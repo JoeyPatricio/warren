@@ -2,9 +2,9 @@
 #include <cstdio>
 #include <cstring>
 #include <iostream>
-#include <netinet/in.h> // sockaddr_in, htons
-#include <sys/socket.h> // socket, setsockopt, sendto, SOL_SOCKET, SO_BROADCAST
-#include <unistd.h>     // close
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 int send_wol(const char *mac_address) {
   unsigned char mac[6];

@@ -33,7 +33,6 @@ int main() {
   if (!scripts) {
     return 1;
   }
-  // systemd sets this from StateDirectory=.
   const char *state_dir = std::getenv("STATE_DIRECTORY");
   if (state_dir == nullptr) {
     std::cerr << "STATE_DIRECTORY is not set\n";
@@ -42,7 +41,7 @@ int main() {
   std::string db_path = std::string(state_dir) + "/hutch.db";
   sqlite3 *handle = nullptr;
   int opened = sqlite3_open(db_path.c_str(), &handle);
-  // A failed open still returns a handle to close, so take it before checking.
+  // sqlite3_open can return a handle even on failure.
   std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(handle, sqlite3_close);
   if (opened != SQLITE_OK) {
     std::cerr << "Could not open " << db_path << ": "

@@ -32,8 +32,7 @@ std::optional<std::string> send_command(const char *hutch_addr,
     close(clientSocket);
     return std::nullopt;
   }
-  // Longer than Hutch's 5 s limit on a client, so a full Hutch has time to make
-  // room for us.
+  // Allow time in the backlog for Hutch to expire a client.
   timeval timeout{10, 0};
   if (setsockopt(clientSocket, SOL_SOCKET, SO_RCVTIMEO, &timeout,
                  sizeof(timeout)) < 0) {
@@ -41,7 +40,6 @@ std::optional<std::string> send_command(const char *hutch_addr,
     close(clientSocket);
     return std::nullopt;
   }
-  // Without MSG_NOSIGNAL, Hutch closing early would kill Thump with no message.
   if (send(clientSocket, command.data(), command.size(), MSG_NOSIGNAL) < 0) {
     std::perror("send");
     close(clientSocket);

@@ -30,7 +30,6 @@ int send_wol(const char *mac_address);
 
 using Clock = std::chrono::steady_clock;
 
-// Together these bound the memory that clients can hold to 64 MiB.
 constexpr size_t max_request = 1 << 20;
 constexpr size_t max_clients = 64;
 constexpr std::chrono::seconds client_timeout{5};
@@ -73,9 +72,6 @@ int arm_timer(int timer, Clock::duration delay) {
   return 0;
 }
 
-// "submit" carries an executable and its arguments, "ask" one prompt, and
-// "script" one saved script name. Each starts with the working directory on
-// the workstation, which is empty for the worker's default.
 std::string handle_submit(const std::string &command,
                           std::istringstream &request, Server &server) {
   std::string cwd;
@@ -106,8 +102,6 @@ std::string handle_submit(const std::string &command,
   return id ? "ok " + std::to_string(*id) : "could not queue job";
 }
 
-// NUL separates the command name from its arguments. The reply is "ok", "ok"
-// and a space before a result, or an error message.
 std::string handle_request(const std::string &message, Server &server) {
   std::istringstream request(message);
   std::string command;
@@ -135,8 +129,6 @@ int accept_client(Server &server) {
   int fd =
       accept4(server.listener, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
   if (fd < 0) {
-    // The listener stays readable when the client was not taken off its queue,
-    // so carrying on after other errors would spin.
     if (errno == EAGAIN || errno == EINTR || errno == ECONNABORTED) {
       return 0;
     }
@@ -153,7 +145,6 @@ int accept_client(Server &server) {
   }
   server.clients[fd] = Client{{}, Clock::now() + client_timeout};
   if (server.clients.size() == max_clients) {
-    // New connections wait in the listen backlog until a client leaves.
     if (epoll_ctl(server.epoll, EPOLL_CTL_DEL, server.listener, nullptr) < 0) {
       std::perror("epoll_ctl(EPOLL_CTL_DEL)");
       return -1;
@@ -169,8 +160,6 @@ int close_client(Server &server, int fd) {
   return was_full ? watch(server.epoll, server.listener) : 0;
 }
 
-// Thump sends one command and then shuts down its write side, so the request is
-// complete at EOF.
 int read_client(Server &server, int fd, Client &client) {
   char buffer[4096];
   ssize_t n = recv(fd, buffer, sizeof(buffer), 0);
@@ -182,9 +171,7 @@ int read_client(Server &server, int fd, Client &client) {
     return close_client(server, fd);
   }
   if (n > 0) {
-    // Keep one byte past the limit to mark the request as too large, and drop
-    // the rest. Closing with unread data would reset the connection, and Thump
-    // might never see the reply.
+    // One extra byte marks overflow. Drain to EOF to avoid resetting the connection.
     size_t room = max_request + 1 - client.request.size();
     client.request.append(buffer, std::min<size_t>(n, room));
     return 0;
@@ -192,9 +179,6 @@ int read_client(Server &server, int fd, Client &client) {
   std::string reply = client.request.size() > max_request
                           ? "request too large"
                           : handle_request(client.request, server);
-  // A reply is one short line or the list of saved script names, on an unused
-  // send buffer, so it always fits.
-  // Without MSG_NOSIGNAL, a client that already disconnected would kill Hutch.
   if (send(fd, reply.data(), reply.size(), MSG_NOSIGNAL) < 0) {
     std::perror("send");
   }
@@ -202,8 +186,7 @@ int read_client(Server &server, int fd, Client &client) {
 }
 
 int expire_clients(Server &server) {
-  // Accepting a client can rearm the timer after epoll reported it, which
-  // leaves nothing to read.
+  // Accepting a client can rearm the timer between epoll_wait and read.
   std::uint64_t expirations;
   if (read(server.timer, &expirations, sizeof(expirations)) < 0 &&
       errno != EAGAIN) {
@@ -229,8 +212,7 @@ int expire_clients(Server &server) {
   return server.clients.empty() ? 0 : arm_timer(server.timer, next - now);
 }
 
-// Returns 0 after SIGTERM or SIGINT, or -1 on an error. The listener must be
-// nonblocking.
+// The listener must be nonblocking.
 int run_server(int listener, const char *wol_addr, sqlite3 *db,
                const Scripts &scripts) {
   sigset_t stop_signals;
@@ -282,7 +264,7 @@ int run_server(int listener, const char *wol_addr, sqlite3 *db,
         result = expire_clients(server);
       } else if (auto client = server.clients.find(fd);
                  client != server.clients.end()) {
-        // An earlier event in this batch may have closed the client.
+        // A timer event in this batch may have expired the client.
         result = read_client(server, fd, client->second);
       }
       if (result < 0) {

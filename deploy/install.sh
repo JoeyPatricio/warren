@@ -1,6 +1,4 @@
 #!/bin/sh
-# Installs Hutch on the Pi. Build first, put WOL_ADDR in .env, and list the
-# saved scripts in a file named scripts.
 set -eu
 cd "$(dirname "$0")/.."
 

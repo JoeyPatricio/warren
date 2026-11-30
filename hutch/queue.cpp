@@ -22,14 +22,9 @@ int create_jobs_table(sqlite3 *db) {
   return 0;
 }
 
-// A command job holds an executable and its arguments. An agent job holds one
-// prompt. An empty cwd is stored as NULL so the worker uses its default.
-// Returns the job's ID, or nullopt if it could not be queued.
 std::optional<std::int64_t> queue_job(sqlite3 *db, const char *kind,
                                       const std::string &cwd,
                                       const std::vector<std::string> &job) {
-  // Each field ends with NUL, as in the request. SQLite's text functions stop
-  // at NUL, so the column is a blob.
   std::string encoded;
   for (const std::string &arg : job) {
     encoded += arg;

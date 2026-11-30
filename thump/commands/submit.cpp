@@ -19,16 +19,12 @@ int run_submit(const Context &context, const Args &args) {
   }
   size_t form = 0;
   std::string_view cwd;
-  // A directory starting with '-' is almost always a forgotten value, as in
-  // "--cwd -- ./bench".
   if (args.size() >= 2 && args[0] == "--cwd" && !args[1].empty() &&
       args[1][0] != '-') {
     cwd = args[1];
     form = 2;
   }
   size_t fields = args.size() - form;
-  // "submit" runs an executable, "ask" starts the worker's coding agent, and
-  // "script" runs a saved script that Hutch looks up by name.
   std::string request;
   if (fields >= 2 && args[form] == "--") {
     request = "submit";
@@ -45,8 +41,7 @@ int run_submit(const Context &context, const Args &args) {
                  "       thump submit --list\n";
     return 2;
   }
-  // Arguments may contain spaces or newlines but never NUL, so ending each
-  // field with NUL keeps them intact. An empty cwd means the worker's default.
+  // An empty cwd selects the worker's default directory.
   request += '\0';
   request += cwd;
   request += '\0';

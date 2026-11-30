@@ -11,9 +11,6 @@
 
 using Scripts = std::map<std::string, std::vector<std::string>>;
 
-// Each line is a name and then the command's arguments, separated by tabs.
-// Runs of tabs count as one so the columns can be lined up. Blank lines and
-// lines starting with '#' are skipped.
 std::optional<Scripts> load_scripts(const char *path) {
   std::ifstream file(path);
   if (!file) {
@@ -68,8 +65,6 @@ size_t edit_distance(const std::string &a, const std::string &b) {
   return row[b.size()];
 }
 
-// Names a saved script within two edits of `name`, so a typo gets a
-// suggestion.
 std::string unknown_script(const Scripts &scripts, const std::string &name) {
   std::string reply = "unknown script " + name;
   const std::string *closest = nullptr;
