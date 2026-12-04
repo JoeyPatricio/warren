@@ -141,6 +141,8 @@ std::uint64_t Reader::get_u64() {
 
 std::string Reader::get_string() { return std::string(take(get_u32())); }
 
+std::string Reader::get_rest() { return std::string(take(rest.size())); }
+
 std::vector<std::string> Reader::get_strings() {
   std::uint32_t count = get_u32();
   std::vector<std::string> values;

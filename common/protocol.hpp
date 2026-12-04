@@ -69,6 +69,8 @@ public:
   std::uint64_t get_u64();
   std::string get_string();
   std::vector<std::string> get_strings();
+  // Takes every unread byte.
+  std::string get_rest();
   void fail() { failed = true; }
   // True if every read succeeded and nothing is left over.
   bool done() const { return !failed && rest.empty(); }

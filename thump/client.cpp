@@ -7,8 +7,16 @@
 #include <sys/time.h>
 #include <unistd.h>
 
+// Thump sends one request per connection, so any fixed ID will do.
+constexpr std::uint32_t request_id = 1;
+
 std::optional<std::string> send_command(const char *hutch_addr,
-                                        std::string_view command) {
+                                        MessageType type,
+                                        std::string_view payload) {
+  if (payload.size() > max_payload) {
+    std::cerr << "Request is larger than " << max_payload << " bytes\n";
+    return std::nullopt;
+  }
   addrinfo hints{};
   hints.ai_family = AF_INET;
   hints.ai_socktype = SOCK_STREAM;
@@ -40,39 +48,46 @@ std::optional<std::string> send_command(const char *hutch_addr,
     close(clientSocket);
     return std::nullopt;
   }
-  if (send(clientSocket, command.data(), command.size(), MSG_NOSIGNAL) < 0) {
+  std::string request = encode_frame(type, request_id, payload);
+  if (send(clientSocket, request.data(), request.size(), MSG_NOSIGNAL) < 0) {
     std::perror("send");
     close(clientSocket);
     return std::nullopt;
   }
-  // Hutch reads until EOF before it replies.
-  if (shutdown(clientSocket, SHUT_WR) < 0) {
-    std::perror("shutdown");
-    close(clientSocket);
-    return std::nullopt;
-  }
-  std::string reply;
-  char buffer[1024];
-  ssize_t n;
-  while ((n = recv(clientSocket, buffer, sizeof(buffer), 0)) > 0) {
-    reply.append(buffer, n);
-  }
-  if (n < 0) {
-    std::perror("recv");
-    close(clientSocket);
-    return std::nullopt;
+  std::string buffer;
+  Frame frame;
+  Decoded decoded;
+  while ((decoded = decode_frame(buffer, frame)) == Decoded::NeedMore) {
+    char chunk[1024];
+    ssize_t n = recv(clientSocket, chunk, sizeof(chunk), 0);
+    if (n < 0) {
+      std::perror("recv");
+      close(clientSocket);
+      return std::nullopt;
+    }
+    if (n == 0) {
+      std::cerr << "Hutch closed the connection without replying\n";
+      close(clientSocket);
+      return std::nullopt;
+    }
+    buffer.append(chunk, n);
   }
   close(clientSocket);
-  if (reply.empty()) {
-    std::cerr << "Hutch closed the connection without replying\n";
+  if (decoded == Decoded::Invalid || frame.type != MessageType::Reply ||
+      frame.request_id != request_id) {
+    std::cerr << "Hutch sent an invalid reply\n";
     return std::nullopt;
   }
-  if (reply == "ok") {
-    return "";
+  Reader reader(frame.payload);
+  Reply reply = read_reply(reader);
+  std::string body = reader.get_rest();
+  if (!reader.done()) {
+    std::cerr << "Hutch sent an invalid reply\n";
+    return std::nullopt;
   }
-  if (reply.compare(0, 3, "ok ") == 0) {
-    return reply.substr(3);
+  if (reply.code != ReplyCode::Ok) {
+    std::cerr << "Hutch: " << reply.message << "\n";
+    return std::nullopt;
   }
-  std::cerr << "Hutch: " << reply << "\n";
-  return std::nullopt;
+  return body;
 }

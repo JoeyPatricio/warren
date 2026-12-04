@@ -4,16 +4,23 @@
 #include <iostream>
 #include <optional>
 #include <string>
+#include <vector>
 
 int run_submit(const Context &context, const Args &args) {
   if (args.size() == 1 && args[0] == "--list") {
-    std::optional<std::string> names =
-        send_command(context.hutch_addr, "scripts");
-    if (!names) {
+    std::optional<std::string> body =
+        send_command(context.hutch_addr, MessageType::ListScripts);
+    if (!body) {
       return 1;
     }
-    if (!names->empty()) {
-      std::cout << *names << "\n";
+    Reader reply(*body);
+    std::vector<std::string> names = reply.get_strings();
+    if (!reply.done()) {
+      std::cerr << "Hutch sent an invalid reply\n";
+      return 1;
+    }
+    for (const std::string &name : names) {
+      std::cout << name << "\n";
     }
     return 0;
   }
@@ -25,15 +32,15 @@ int run_submit(const Context &context, const Args &args) {
     form = 2;
   }
   size_t fields = args.size() - form;
-  std::string request;
+  JobSpec job{JobKind::Script, std::string(cwd), {}};
   if (fields >= 2 && args[form] == "--") {
-    request = "submit";
+    job.kind = JobKind::Command;
     ++form;
   } else if (fields == 2 && args[form] == "--ask") {
-    request = "ask";
+    job.kind = JobKind::Agent;
     ++form;
   } else if (fields == 1 && !args[form].empty() && args[form][0] != '-') {
-    request = "script";
+    job.kind = JobKind::Script;
   } else {
     std::cerr << "Usage: thump submit [--cwd <dir>] <script>\n"
                  "       thump submit [--cwd <dir>] -- <cmd> [args]\n"
@@ -41,18 +48,20 @@ int run_submit(const Context &context, const Args &args) {
                  "       thump submit --list\n";
     return 2;
   }
-  // An empty cwd selects the worker's default directory.
-  request += '\0';
-  request += cwd;
-  request += '\0';
-  for (size_t i = form; i < args.size(); ++i) {
-    request += args[i];
-    request += '\0';
-  }
-  std::optional<std::string> id = send_command(context.hutch_addr, request);
-  if (!id) {
+  job.args.assign(args.begin() + form, args.end());
+  Writer request;
+  write_job(request, job);
+  std::optional<std::string> body =
+      send_command(context.hutch_addr, MessageType::Submit, request.bytes);
+  if (!body) {
     return 1;
   }
-  std::cout << *id << "\n";
+  Reader reply(*body);
+  std::uint64_t id = reply.get_u64();
+  if (!reply.done()) {
+    std::cerr << "Hutch sent an invalid reply\n";
+    return 1;
+  }
+  std::cout << id << "\n";
   return 0;
 }
