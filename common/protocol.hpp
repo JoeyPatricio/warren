@@ -1,0 +1,98 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+constexpr std::uint16_t default_port = 7420;
+constexpr std::uint8_t protocol_version = 1;
+constexpr std::size_t max_payload = 1 << 20;
+
+// These values go on the wire: append new ones, never renumber.
+enum class MessageType : std::uint8_t {
+  Reply = 1,   // Reply, then a body that depends on the request
+  Ping,        // empty
+  Wake,        // empty
+  Submit,      // JobSpec. Ok body: u64 job ID
+  ListScripts, // empty. Ok body: string list of names
+};
+
+enum class ReplyCode : std::uint8_t {
+  Ok = 0,
+  BadRequest,
+  NotFound,
+  Failed,
+};
+
+// Hutch resolves a Script job to a Command before queueing it.
+enum class JobKind : std::uint8_t {
+  Command = 1, // args: executable and its arguments
+  Agent,       // args: one prompt
+  Script,      // args: one saved script name
+};
+
+struct Frame {
+  MessageType type;
+  std::uint32_t request_id;
+  std::string payload;
+};
+
+enum class Decoded { Frame, NeedMore, Invalid };
+
+std::string encode_frame(MessageType type, std::uint32_t request_id,
+                         std::string_view payload);
+
+// On Frame, removes that frame's bytes from the front of buffer. On Invalid,
+// the stream cannot be resynchronized and the connection should be closed.
+Decoded decode_frame(std::string &buffer, Frame &frame);
+
+struct Writer {
+  std::string bytes;
+
+  void put_u8(std::uint8_t value);
+  void put_u32(std::uint32_t value);
+  void put_u64(std::uint64_t value);
+  void put_string(std::string_view value);
+  void put_strings(const std::vector<std::string> &values);
+};
+
+// After a failed read, later reads return empty values. Check done() once
+// after reading the whole payload.
+class Reader {
+public:
+  explicit Reader(std::string_view payload) : rest(payload) {}
+
+  std::uint8_t get_u8();
+  std::uint32_t get_u32();
+  std::uint64_t get_u64();
+  std::string get_string();
+  std::vector<std::string> get_strings();
+  void fail() { failed = true; }
+  // True if every read succeeded and nothing is left over.
+  bool done() const { return !failed && rest.empty(); }
+
+private:
+  std::string_view take(std::size_t size);
+
+  std::string_view rest;
+  bool failed = false;
+};
+
+struct Reply {
+  ReplyCode code;
+  std::string message;
+};
+
+void write_reply(Writer &writer, const Reply &reply);
+Reply read_reply(Reader &reader);
+
+struct JobSpec {
+  JobKind kind;
+  std::string cwd; // empty selects the worker's default directory
+  std::vector<std::string> args;
+};
+
+void write_job(Writer &writer, const JobSpec &job);
+JobSpec read_job(Reader &reader);
