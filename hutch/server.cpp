@@ -1,3 +1,5 @@
+#include "common/protocol.hpp"
+
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
@@ -9,7 +11,6 @@
 #include <map>
 #include <optional>
 #include <sqlite3.h>
-#include <sstream>
 #include <string>
 #include <sys/epoll.h>
 #include <sys/signalfd.h>
@@ -30,12 +31,12 @@ int send_wol(const char *mac_address);
 
 using Clock = std::chrono::steady_clock;
 
-constexpr size_t max_request = 1 << 20;
 constexpr size_t max_clients = 64;
+// How long a client may go without completing a frame.
 constexpr std::chrono::seconds client_timeout{5};
 
 struct Client {
-  std::string request;
+  std::string buffer;
   Clock::time_point deadline;
 };
 
@@ -72,57 +73,76 @@ int arm_timer(int timer, Clock::duration delay) {
   return 0;
 }
 
-std::string handle_submit(const std::string &command,
-                          std::istringstream &request, Server &server) {
-  std::string cwd;
-  std::getline(request, cwd, '\0');
-  std::vector<std::string> job;
-  for (std::string field; std::getline(request, field, '\0');) {
-    job.push_back(std::move(field));
+Writer respond(ReplyCode code, std::string message = {}) {
+  Writer reply;
+  write_reply(reply, {code, std::move(message)});
+  return reply;
+}
+
+Writer handle_submit(const std::string &payload, Server &server) {
+  Reader request(payload);
+  JobSpec job = read_job(request);
+  if (!request.done()) {
+    return respond(ReplyCode::BadRequest, "malformed job");
   }
   const char *kind = "command";
-  if (command == "script") {
-    if (job.size() != 1) {
-      return "script takes one name";
+  if (job.kind == JobKind::Script) {
+    if (job.args.size() != 1) {
+      return respond(ReplyCode::BadRequest, "script takes one name");
     }
-    auto script = server.scripts.find(job[0]);
+    auto script = server.scripts.find(job.args[0]);
     if (script == server.scripts.end()) {
-      return unknown_script(server.scripts, job[0]);
+      return respond(ReplyCode::NotFound,
+                     unknown_script(server.scripts, job.args[0]));
     }
-    job = script->second;
-  } else if (job.empty() || job[0].empty()) {
-    return command == "ask" ? "no prompt" : "no command to run";
-  } else if (command == "ask") {
-    if (job.size() > 1) {
-      return "ask takes one prompt";
+    job.args = script->second;
+  } else if (job.args.empty() || job.args[0].empty()) {
+    return respond(ReplyCode::BadRequest, job.kind == JobKind::Agent
+                                              ? "no prompt"
+                                              : "no command to run");
+  } else if (job.kind == JobKind::Agent) {
+    if (job.args.size() > 1) {
+      return respond(ReplyCode::BadRequest, "ask takes one prompt");
     }
     kind = "agent";
   }
-  std::optional<std::int64_t> id = queue_job(server.db, kind, cwd, job);
-  return id ? "ok " + std::to_string(*id) : "could not queue job";
+  std::optional<std::int64_t> id =
+      queue_job(server.db, kind, job.cwd, job.args);
+  if (!id) {
+    return respond(ReplyCode::Failed, "could not queue job");
+  }
+  Writer reply = respond(ReplyCode::Ok);
+  reply.put_u64(*id);
+  return reply;
 }
 
-std::string handle_request(const std::string &message, Server &server) {
-  std::istringstream request(message);
-  std::string command;
-  std::getline(request, command, '\0');
-  std::cout << "Command from client: " << command << "\n";
-  if (command == "wake") {
-    return send_wol(server.wol_addr) == 0 ? "ok" : "could not send wake packet";
-  }
-  if (command == "submit" || command == "ask" || command == "script") {
-    return handle_submit(command, request, server);
-  }
-  if (command == "scripts") {
-    std::string names;
+Writer handle_request(const Frame &frame, Server &server) {
+  switch (frame.type) {
+  case MessageType::Ping:
+    return respond(ReplyCode::Ok);
+  case MessageType::Wake:
+    std::cout << "Wake requested\n";
+    return send_wol(server.wol_addr) == 0
+               ? respond(ReplyCode::Ok)
+               : respond(ReplyCode::Failed, "could not send wake packet");
+  case MessageType::Submit:
+    std::cout << "Job submitted\n";
+    return handle_submit(frame.payload, server);
+  case MessageType::ListScripts: {
+    std::vector<std::string> names;
     for (const auto &script : server.scripts) {
-      names += names.empty() ? "" : "\n";
-      names += script.first;
+      names.push_back(script.first);
     }
-    return names.empty() ? "ok" : "ok " + names;
+    Writer reply = respond(ReplyCode::Ok);
+    reply.put_strings(names);
+    return reply;
   }
-  std::cerr << "Unknown command: " << command << "\n";
-  return "unknown command";
+  case MessageType::Reply:
+    break;
+  }
+  std::cerr << "Unexpected message type " << static_cast<int>(frame.type)
+            << "\n";
+  return respond(ReplyCode::BadRequest, "unexpected message");
 }
 
 int accept_client(Server &server) {
@@ -170,19 +190,34 @@ int read_client(Server &server, int fd, Client &client) {
     std::perror("recv");
     return close_client(server, fd);
   }
-  if (n > 0) {
-    // One extra byte marks overflow. Drain to EOF to avoid resetting the connection.
-    size_t room = max_request + 1 - client.request.size();
-    client.request.append(buffer, std::min<size_t>(n, room));
-    return 0;
+  if (n == 0) {
+    return close_client(server, fd);
   }
-  std::string reply = client.request.size() > max_request
-                          ? "request too large"
-                          : handle_request(client.request, server);
-  if (send(fd, reply.data(), reply.size(), MSG_NOSIGNAL) < 0) {
-    std::perror("send");
+  client.buffer.append(buffer, n);
+  Frame frame;
+  while (true) {
+    Decoded decoded = decode_frame(client.buffer, frame);
+    if (decoded == Decoded::NeedMore) {
+      return 0;
+    }
+    if (decoded == Decoded::Invalid) {
+      std::cerr << "Invalid frame from client\n";
+      return close_client(server, fd);
+    }
+    std::string reply = encode_frame(MessageType::Reply, frame.request_id,
+                                     handle_request(frame, server).bytes);
+    // A partial send would leave half a frame on the stream.
+    ssize_t sent = send(fd, reply.data(), reply.size(), MSG_NOSIGNAL);
+    if (sent != static_cast<ssize_t>(reply.size())) {
+      if (sent < 0) {
+        std::perror("send");
+      } else {
+        std::cerr << "Reply did not fit in the socket buffer\n";
+      }
+      return close_client(server, fd);
+    }
+    client.deadline = Clock::now() + client_timeout;
   }
-  return close_client(server, fd);
 }
 
 int expire_clients(Server &server) {
