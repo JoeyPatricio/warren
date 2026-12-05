@@ -42,4 +42,4 @@ export HUTCH_ADDR=100.x.y.z  # the Pi's Tailscale address
 thump wake
 ```
 
-Hutch listens on port 8080 on all interfaces and has no authentication yet, so it belongs on a trusted network.
+Hutch listens on port 7420 on all interfaces and has no authentication yet, so it belongs on a trusted network.

@@ -21,10 +21,11 @@ std::optional<std::string> send_command(const char *hutch_addr,
   hints.ai_family = AF_INET;
   hints.ai_socktype = SOCK_STREAM;
   addrinfo *addr;
-  int err = getaddrinfo(hutch_addr, "8080", &hints, &addr);
+  int err = getaddrinfo(hutch_addr, std::to_string(default_port).c_str(),
+                        &hints, &addr);
   if (err != 0) {
-    std::cerr << "Could not resolve " << hutch_addr << ": "
-              << gai_strerror(err) << "\n";
+    std::cerr << "Could not resolve " << hutch_addr << ": " << gai_strerror(err)
+              << "\n";
     return std::nullopt;
   }
   int clientSocket = socket(addr->ai_family, addr->ai_socktype, 0);

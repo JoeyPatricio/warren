@@ -1,3 +1,5 @@
+#include "common/protocol.hpp"
+
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
@@ -63,7 +65,7 @@ int main() {
   }
   sockaddr_in serverAddress{};
   serverAddress.sin_family = AF_INET;
-  serverAddress.sin_port = htons(8080);
+  serverAddress.sin_port = htons(default_port);
   serverAddress.sin_addr.s_addr = INADDR_ANY;
   if (bind(fd, (struct sockaddr *)&serverAddress, sizeof(serverAddress)) < 0) {
     std::cerr << "Socket bind failed\n";
