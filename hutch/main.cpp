@@ -68,8 +68,8 @@ int main() {
   serverAddress.sin_port = htons(default_port);
   serverAddress.sin_addr.s_addr = INADDR_ANY;
   if (bind(fd, (struct sockaddr *)&serverAddress, sizeof(serverAddress)) < 0) {
-    std::cerr << "Socket bind failed\n";
-    return -1;
+    std::perror("bind");
+    return 1;
   }
   if (listen(fd, SOMAXCONN) < 0) {
     std::perror("listen");
