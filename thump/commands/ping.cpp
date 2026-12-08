@@ -8,5 +8,6 @@ int run_ping(const Context &context, const Args &args) {
     std::cerr << "Usage: thump ping\n";
     return 2;
   }
-  return send_command(context.hutch_addr, MessageType::Ping) ? 0 : 1;
+  return send_command(context.hutch_addr, context.token, MessageType::Ping) ? 0
+                                                                            : 1;
 }

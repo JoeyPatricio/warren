@@ -8,5 +8,6 @@ int run_wake(const Context &context, const Args &args) {
     std::cerr << "Usage: thump wake\n";
     return 2;
   }
-  return send_command(context.hutch_addr, MessageType::Wake) ? 0 : 1;
+  return send_command(context.hutch_addr, context.token, MessageType::Wake) ? 0
+                                                                            : 1;
 }

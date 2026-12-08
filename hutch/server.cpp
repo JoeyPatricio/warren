@@ -12,6 +12,7 @@
 #include <optional>
 #include <sqlite3.h>
 #include <string>
+#include <string_view>
 #include <sys/epoll.h>
 #include <sys/signalfd.h>
 #include <sys/socket.h>
@@ -38,12 +39,14 @@ constexpr std::chrono::seconds client_timeout{5};
 struct Client {
   std::string buffer;
   Clock::time_point deadline;
+  bool authenticated = false;
 };
 
 struct Server {
   int epoll;
   int listener;
   int timer;
+  std::string_view token;
   const char *wol_addr;
   sqlite3 *db;
   const Scripts &scripts;
@@ -77,6 +80,27 @@ Writer respond(ReplyCode code, std::string message = {}) {
   Writer reply;
   write_reply(reply, {code, std::move(message)});
   return reply;
+}
+
+// Looks at every byte so the reply time doesn't reveal how much matched.
+bool same_token(std::string_view given, std::string_view token) {
+  if (given.size() != token.size()) {
+    return false;
+  }
+  unsigned char diff = 0;
+  for (std::size_t i = 0; i < token.size(); ++i) {
+    diff |= given[i] ^ token[i];
+  }
+  return diff == 0;
+}
+
+bool valid_hello(const Frame &frame, std::string_view token) {
+  if (frame.type != MessageType::Hello) {
+    return false;
+  }
+  Reader request(frame.payload);
+  std::string given = request.get_string();
+  return request.done() && same_token(given, token);
 }
 
 Writer handle_submit(const std::string &payload, Server &server) {
@@ -137,6 +161,8 @@ Writer handle_request(const Frame &frame, Server &server) {
     reply.put_strings(names);
     return reply;
   }
+  case MessageType::Hello:
+    return respond(ReplyCode::BadRequest, "already authenticated");
   case MessageType::Reply:
     break;
   }
@@ -163,7 +189,7 @@ int accept_client(Server &server) {
     close(fd);
     return -1;
   }
-  server.clients[fd] = Client{{}, Clock::now() + client_timeout};
+  server.clients[fd] = Client{{}, Clock::now() + client_timeout, false};
   if (server.clients.size() == max_clients) {
     if (epoll_ctl(server.epoll, EPOLL_CTL_DEL, server.listener, nullptr) < 0) {
       std::perror("epoll_ctl(EPOLL_CTL_DEL)");
@@ -204,8 +230,18 @@ int read_client(Server &server, int fd, Client &client) {
       std::cerr << "Invalid frame from client\n";
       return close_client(server, fd);
     }
-    std::string reply = encode_frame(MessageType::Reply, frame.request_id,
-                                     handle_request(frame, server).bytes);
+    Writer body;
+    if (client.authenticated) {
+      body = handle_request(frame, server);
+    } else if (valid_hello(frame, server.token)) {
+      client.authenticated = true;
+      body = respond(ReplyCode::Ok);
+    } else {
+      std::cerr << "Rejected client without a valid Hello\n";
+      body = respond(ReplyCode::Unauthorized, "missing or wrong token");
+    }
+    std::string reply =
+        encode_frame(MessageType::Reply, frame.request_id, body.bytes);
     // A partial send would leave half a frame on the stream.
     ssize_t sent = send(fd, reply.data(), reply.size(), MSG_NOSIGNAL);
     if (sent != static_cast<ssize_t>(reply.size())) {
@@ -214,6 +250,9 @@ int read_client(Server &server, int fd, Client &client) {
       } else {
         std::cerr << "Reply did not fit in the socket buffer\n";
       }
+      return close_client(server, fd);
+    }
+    if (!client.authenticated) {
       return close_client(server, fd);
     }
     client.deadline = Clock::now() + client_timeout;
@@ -248,8 +287,8 @@ int expire_clients(Server &server) {
 }
 
 // The listener must be nonblocking.
-int run_server(int listener, const char *wol_addr, sqlite3 *db,
-               const Scripts &scripts) {
+int run_server(int listener, const char *token, const char *wol_addr,
+               sqlite3 *db, const Scripts &scripts) {
   sigset_t stop_signals;
   sigemptyset(&stop_signals);
   sigaddset(&stop_signals, SIGTERM);
@@ -277,7 +316,7 @@ int run_server(int listener, const char *wol_addr, sqlite3 *db,
       watch(epoll, signals) < 0) {
     return -1;
   }
-  Server server{epoll, listener, timer, wol_addr, db, scripts, {}};
+  Server server{epoll, listener, timer, token, wol_addr, db, scripts, {}};
   epoll_event events[16];
   while (true) {
     int count = epoll_wait(epoll, events, std::size(events), -1);

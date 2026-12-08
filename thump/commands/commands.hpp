@@ -5,6 +5,7 @@
 
 struct Context {
   const char *hutch_addr;
+  const char *token;
 };
 
 using Args = std::vector<std::string_view>;

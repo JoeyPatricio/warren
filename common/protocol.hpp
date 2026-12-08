@@ -17,6 +17,7 @@ enum class MessageType : std::uint8_t {
   Wake,        // empty
   Submit,      // JobSpec. Ok body: u64 job ID
   ListScripts, // empty. Ok body: string list of names
+  Hello,       // string token. Must be the first frame on a connection
 };
 
 enum class ReplyCode : std::uint8_t {
@@ -24,6 +25,7 @@ enum class ReplyCode : std::uint8_t {
   BadRequest,
   NotFound,
   Failed,
+  Unauthorized, // Hutch closes the connection after sending this
 };
 
 // Hutch resolves a Script job to a Command before queueing it.

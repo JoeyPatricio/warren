@@ -8,8 +8,8 @@
 
 int run_submit(const Context &context, const Args &args) {
   if (args.size() == 1 && args[0] == "--list") {
-    std::optional<std::string> body =
-        send_command(context.hutch_addr, MessageType::ListScripts);
+    std::optional<std::string> body = send_command(
+        context.hutch_addr, context.token, MessageType::ListScripts);
     if (!body) {
       return 1;
     }
@@ -51,8 +51,8 @@ int run_submit(const Context &context, const Args &args) {
   job.args.assign(args.begin() + form, args.end());
   Writer request;
   write_job(request, job);
-  std::optional<std::string> body =
-      send_command(context.hutch_addr, MessageType::Submit, request.bytes);
+  std::optional<std::string> body = send_command(
+      context.hutch_addr, context.token, MessageType::Submit, request.bytes);
   if (!body) {
     return 1;
   }

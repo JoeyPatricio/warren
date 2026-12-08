@@ -16,11 +16,16 @@ using Scripts = std::map<std::string, std::vector<std::string>>;
 
 int create_jobs_table(sqlite3 *db);
 std::optional<Scripts> load_scripts(const char *path);
-int run_server(int listener, const char *wol_addr, sqlite3 *db,
-               const Scripts &scripts);
+int run_server(int listener, const char *token, const char *wol_addr,
+               sqlite3 *db, const Scripts &scripts);
 
 int main() {
   std::cout << std::unitbuf;
+  const char *token = std::getenv("HUTCH_TOKEN");
+  if (token == nullptr || *token == '\0') {
+    std::cerr << "HUTCH_TOKEN is not set\n";
+    return 1;
+  }
   const char *wol_addr = std::getenv("WOL_ADDR");
   if (wol_addr == nullptr) {
     std::cerr << "WOL_ADDR is not set\n";
@@ -75,5 +80,5 @@ int main() {
     std::perror("listen");
     return 1;
   }
-  return run_server(fd, wol_addr, db.get(), *scripts) == 0 ? 0 : 1;
+  return run_server(fd, token, wol_addr, db.get(), *scripts) == 0 ? 0 : 1;
 }

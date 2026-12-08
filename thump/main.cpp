@@ -38,7 +38,12 @@ int main(int argc, char **argv) {
       std::cerr << "HUTCH_ADDR is not set\n";
       return 1;
     }
-    return command.run(Context{hutch_addr}, Args(argv + 2, argv + argc));
+    const char *token = std::getenv("HUTCH_TOKEN");
+    if (token == nullptr) {
+      std::cerr << "HUTCH_TOKEN is not set\n";
+      return 1;
+    }
+    return command.run(Context{hutch_addr, token}, Args(argv + 2, argv + argc));
   }
   std::cerr << "Unknown command: " << name << "\n";
   print_usage();

@@ -28,6 +28,7 @@ bool known_type(std::uint8_t value) {
   case MessageType::Wake:
   case MessageType::Submit:
   case MessageType::ListScripts:
+  case MessageType::Hello:
     return true;
   }
   return false;
@@ -39,6 +40,7 @@ bool known_code(std::uint8_t value) {
   case ReplyCode::BadRequest:
   case ReplyCode::NotFound:
   case ReplyCode::Failed:
+  case ReplyCode::Unauthorized:
     return true;
   }
   return false;
