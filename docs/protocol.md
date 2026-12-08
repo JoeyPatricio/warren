@@ -1,0 +1,50 @@
+# Protocol
+
+Thump and Hutch talk over TCP on port 7420. `common/protocol.hpp` is the source of truth.
+
+## Frames
+
+| Field | Type | |
+|---|---|---|
+| length | u32 | bytes after this field |
+| version | u8 | 1 |
+| type | u8 | message type |
+| request_id | u32 | copied into the reply |
+| payload | bytes | at most 1 MiB |
+
+Hutch closes the connection on a bad length, version or type, or if a client takes more than 5 s to send its next full frame.
+
+## Encodings
+
+Integers are big-endian. A string is a u32 byte count and then the bytes. A string list is a u32 count and then each string.
+
+## Messages
+
+The first frame on a connection must be Hello. Any other first frame, or a wrong token, gets Unauthorized and Hutch closes the connection.
+
+| Type | Value | Request payload | Ok body |
+|---|---|---|---|
+| Reply | 1 | | |
+| Ping | 2 | empty | empty |
+| Wake | 3 | empty | empty |
+| Submit | 4 | job | u64 job ID |
+| ListScripts | 5 | empty | string list of names |
+| Hello | 6 | string token | empty |
+
+Every request gets one Reply: a u8 code, a string message, then the body.
+
+| Code | Value |
+|---|---|
+| Ok | 0 |
+| BadRequest | 1 |
+| NotFound | 2 |
+| Failed | 3 |
+| Unauthorized | 4 |
+
+A job is a u8 kind, a string cwd (empty for the worker's default) and a string list of args.
+
+| Kind | Value | Args |
+|---|---|---|
+| Command | 1 | executable and its arguments |
+| Agent | 2 | one prompt |
+| Script | 3 | one saved script name |
