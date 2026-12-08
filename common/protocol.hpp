@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -9,6 +10,8 @@
 constexpr std::uint16_t default_port = 7420;
 constexpr std::uint8_t protocol_version = 1;
 constexpr std::size_t max_payload = 1 << 20;
+// Shared so Hutch can time out a worker that stops sending heartbeats.
+constexpr std::chrono::seconds heartbeat_interval{5};
 
 // These values go on the wire: append new ones, never renumber.
 enum class MessageType : std::uint8_t {
@@ -18,6 +21,7 @@ enum class MessageType : std::uint8_t {
   Submit,      // JobSpec. Ok body: u64 job ID
   ListScripts, // empty. Ok body: string list of names
   Hello,       // string token. Must be the first frame on a connection
+  Register,    // empty. Sent by the worker right after Hello
 };
 
 enum class ReplyCode : std::uint8_t {

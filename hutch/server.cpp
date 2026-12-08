@@ -164,6 +164,7 @@ Writer handle_request(const Frame &frame, Server &server) {
   case MessageType::Hello:
     return respond(ReplyCode::BadRequest, "already authenticated");
   case MessageType::Reply:
+  case MessageType::Register:
     break;
   }
   std::cerr << "Unexpected message type " << static_cast<int>(frame.type)

@@ -29,6 +29,7 @@ bool known_type(std::uint8_t value) {
   case MessageType::Submit:
   case MessageType::ListScripts:
   case MessageType::Hello:
+  case MessageType::Register:
     return true;
   }
   return false;
