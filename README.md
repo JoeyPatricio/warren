@@ -1,6 +1,6 @@
 # Warren
 
-Queue GPU jobs from anywhere. Warren wakes the workstation with Wake-on-LAN, runs the jobs, and lets it sleep again.
+Workstation remote access system for job scheduling with Wake on Lan.
 
 ```
  Laptop            Raspberry Pi (always on)        Workstation
@@ -8,8 +8,8 @@ Queue GPU jobs from anywhere. Warren wakes the workstation with Wake-on-LAN, run
        Tailscale          --Wake-on-LAN-->
 ```
 
-- **Hutch** is the coordinator daemon on the Pi.
-- **Thump** is the CLI. It reaches Hutch over [Tailscale](https://tailscale.com).
+- **Hutch** the coordinator daemon on an always on device (RasPi for example).
+- **Thump** the CLI. It reaches Hutch over [Tailscale](https://tailscale.com).
 - **warren-worker** runs jobs on the workstation.
 
 Every connection must start with a `Hello` carrying a shared token. Hutch listens on port 7420.
