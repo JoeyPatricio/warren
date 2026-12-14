@@ -1,0 +1,20 @@
+[Unit]
+Description=Warren worker, runs jobs from Hutch
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+# Enable as warren-worker@<user>. Jobs run as that user, in working
+# directories under its home.
+User=%i
+EnvironmentFile=/etc/warren/worker.env
+ExecStart=/usr/local/bin/warren-worker
+Restart=on-failure
+RestartSec=5
+# No ProtectHome or PrivateTmp: jobs need the home directory and a shared /tmp.
+NoNewPrivileges=yes
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target
