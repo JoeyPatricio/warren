@@ -35,11 +35,14 @@ using Clock = std::chrono::steady_clock;
 constexpr size_t max_clients = 64;
 // How long a client may go without completing a frame.
 constexpr std::chrono::seconds client_timeout{5};
+// A worker is idle between heartbeats, so its limit lets two go missing.
+constexpr std::chrono::seconds worker_timeout{heartbeat_interval * 3};
 
 struct Client {
   std::string buffer;
   Clock::time_point deadline;
   bool authenticated = false;
+  bool worker = false;
 };
 
 struct Server {
@@ -51,6 +54,7 @@ struct Server {
   sqlite3 *db;
   const Scripts &scripts;
   std::unordered_map<int, Client> clients;
+  int worker = -1; // fd of the registered worker, -1 if none
 };
 
 int watch(int epoll, int fd) {
@@ -140,7 +144,20 @@ Writer handle_submit(const std::string &payload, Server &server) {
   return reply;
 }
 
-Writer handle_request(const Frame &frame, Server &server) {
+// Hutch drives one workstation, so a second Register is refused. The worker
+// retries, and gets in once Hutch notices the old connection is gone.
+Writer register_worker(Server &server, int fd, Client &client) {
+  if (server.worker >= 0) {
+    return respond(ReplyCode::BadRequest, "a worker is already registered");
+  }
+  std::cout << "Worker registered\n";
+  server.worker = fd;
+  client.worker = true;
+  return respond(ReplyCode::Ok);
+}
+
+Writer handle_request(const Frame &frame, Server &server, int fd,
+                      Client &client) {
   switch (frame.type) {
   case MessageType::Ping:
   case MessageType::Heartbeat:
@@ -164,8 +181,9 @@ Writer handle_request(const Frame &frame, Server &server) {
   }
   case MessageType::Hello:
     return respond(ReplyCode::BadRequest, "already authenticated");
-  case MessageType::Reply:
   case MessageType::Register:
+    return register_worker(server, fd, client);
+  case MessageType::Reply:
     break;
   }
   std::cerr << "Unexpected message type " << static_cast<int>(frame.type)
@@ -203,6 +221,10 @@ int accept_client(Server &server) {
 
 int close_client(Server &server, int fd) {
   bool was_full = server.clients.size() == max_clients;
+  if (fd == server.worker) {
+    std::cout << "Worker disconnected\n";
+    server.worker = -1;
+  }
   close(fd);
   server.clients.erase(fd);
   return was_full ? watch(server.epoll, server.listener) : 0;
@@ -234,7 +256,7 @@ int read_client(Server &server, int fd, Client &client) {
     }
     Writer body;
     if (client.authenticated) {
-      body = handle_request(frame, server);
+      body = handle_request(frame, server, fd, client);
     } else if (valid_hello(frame, server.token)) {
       client.authenticated = true;
       body = respond(ReplyCode::Ok);
@@ -257,7 +279,8 @@ int read_client(Server &server, int fd, Client &client) {
     if (!client.authenticated) {
       return close_client(server, fd);
     }
-    client.deadline = Clock::now() + client_timeout;
+    client.deadline =
+        Clock::now() + (client.worker ? worker_timeout : client_timeout);
   }
 }
 

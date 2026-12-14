@@ -1,6 +1,6 @@
 # Protocol
 
-Thump and Hutch talk over TCP on port 7420. `common/protocol.hpp` is the source of truth.
+Thump and the worker talk to Hutch over TCP on port 7420. `common/protocol.hpp` is the source of truth.
 
 ## Frames
 
@@ -12,7 +12,7 @@ Thump and Hutch talk over TCP on port 7420. `common/protocol.hpp` is the source 
 | request_id | u32 | copied into the reply |
 | payload | bytes | at most 1 MiB |
 
-Hutch closes the connection on a bad length, version or type, or if a client takes more than 5 s to send its next full frame.
+Hutch closes the connection on a bad length, version or type, or if a client takes more than 5 s to send its next full frame. A registered worker gets 15 s.
 
 ## Encodings
 
@@ -30,7 +30,7 @@ The first frame on a connection must be Hello. Any other first frame, or a wrong
 | Submit | 4 | job | u64 job ID |
 | ListScripts | 5 | empty | string list of names |
 | Hello | 6 | string token | empty |
-| Register | 7 | empty | empty |
+| Register | 7 | empty, worker only. Refused if a worker is already registered | empty |
 | Heartbeat | 8 | empty | empty |
 
 Every request gets one Reply: a u8 code, a string message, then the body.
