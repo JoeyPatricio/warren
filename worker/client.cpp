@@ -165,36 +165,79 @@ void Connection::run() {
 
 std::optional<std::uint32_t> Connection::send_frame(MessageType type,
                                                     std::string_view payload) {
-  // 1. Take next_id and increment it.
-  // 2. encode_frame with that ID, then send with MSG_NOSIGNAL.
-  // 3. If send fails, print why and return nullopt. Otherwise return the ID.
-  return std::nullopt;
+  std::uint32_t id = next_id++;
+  std::string request = encode_frame(type, id, payload);
+  if (send(fd, request.data(), request.size(), MSG_NOSIGNAL) < 0) {
+    std::perror("send");
+    return std::nullopt;
+  }
+  return id;
 }
 
 int Connection::on_heartbeat_timer() {
-  // 1. If pending_heartbeat is set, the last one got no reply. Print that
-  //    Hutch stopped answering and return -1.
-  // 2. send_frame a Heartbeat (add it to MessageType first).
-  // 3. Store the returned ID in pending_heartbeat, or return -1 if it failed.
-  return -1;
+  if (pending_heartbeat) {
+    std::cerr << "Hutch stopped answering heartbeats\n";
+    return -1;
+  }
+  pending_heartbeat = send_frame(MessageType::Heartbeat);
+  return pending_heartbeat ? 0 : -1;
 }
 
 int Connection::read_frames() {
-  // 1. recv into a chunk. Error: print and return -1. Zero: Hutch closed the
-  //    connection, print that and return -1.
-  // 2. Append the chunk to buffer.
-  // 3. Loop decode_frame on buffer: Frame goes to handle_frame (return -1 if
-  //    it does), NeedMore returns 0, Invalid prints and returns -1.
-  return -1;
+  char chunk[1024];
+  ssize_t n = recv(fd, chunk, sizeof(chunk), 0);
+  if (n < 0) {
+    std::perror("recv");
+    return -1;
+  }
+  if (n == 0) {
+    std::cerr << "Hutch closed the connection\n";
+    return -1;
+  }
+  buffer.append(chunk, n);
+  // One recv can hold several frames, or the tail of one and the start of
+  // the next.
+  Frame frame;
+  while (true) {
+    switch (decode_frame(buffer, frame)) {
+    case Decoded::Frame:
+      if (handle_frame(frame) < 0) {
+        return -1;
+      }
+      break;
+    case Decoded::NeedMore:
+      return 0;
+    case Decoded::Invalid:
+      std::cerr << "Hutch sent an invalid frame\n";
+      return -1;
+    }
+  }
 }
 
 int Connection::handle_frame(const Frame &frame) {
-  // 1. Not a Reply: unexpected for now, print and return -1. JobAssign goes
-  //    here later.
-  // 2. Request ID isn't pending_heartbeat: print and return -1.
-  // 3. read_reply. Malformed or not Ok: print and return -1.
-  // 4. Clear pending_heartbeat and return 0.
-  return -1;
+  // JobAssign goes here later.
+  if (frame.type != MessageType::Reply) {
+    std::cerr << "Unexpected message type " << static_cast<int>(frame.type)
+              << " from Hutch\n";
+    return -1;
+  }
+  if (frame.request_id != pending_heartbeat) {
+    std::cerr << "Hutch replied to unknown request " << frame.request_id
+              << "\n";
+    return -1;
+  }
+  Reader reader(frame.payload);
+  Reply reply = read_reply(reader);
+  if (!reader.done()) {
+    std::cerr << "Hutch sent an invalid reply\n";
+    return -1;
+  }
+  if (reply.code != ReplyCode::Ok) {
+    std::cerr << "Hutch: " << reply.message << "\n";
+    return -1;
+  }
+  pending_heartbeat.reset();
+  return 0;
 }
 
 std::optional<Connection> connect_to_hutch(const char *hutch_addr,
