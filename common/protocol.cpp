@@ -30,6 +30,7 @@ bool known_type(std::uint8_t value) {
   case MessageType::ListScripts:
   case MessageType::Hello:
   case MessageType::Register:
+  case MessageType::Heartbeat:
     return true;
   }
   return false;

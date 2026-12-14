@@ -22,6 +22,7 @@ enum class MessageType : std::uint8_t {
   ListScripts, // empty. Ok body: string list of names
   Hello,       // string token. Must be the first frame on a connection
   Register,    // empty. Sent by the worker right after Hello
+  Heartbeat,   // empty. Sent by the worker every heartbeat interval
 };
 
 enum class ReplyCode : std::uint8_t {

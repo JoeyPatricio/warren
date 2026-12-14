@@ -31,6 +31,7 @@ The first frame on a connection must be Hello. Any other first frame, or a wrong
 | ListScripts | 5 | empty | string list of names |
 | Hello | 6 | string token | empty |
 | Register | 7 | empty | empty |
+| Heartbeat | 8 | empty | empty |
 
 Every request gets one Reply: a u8 code, a string message, then the body.
 

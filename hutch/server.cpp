@@ -143,6 +143,7 @@ Writer handle_submit(const std::string &payload, Server &server) {
 Writer handle_request(const Frame &frame, Server &server) {
   switch (frame.type) {
   case MessageType::Ping:
+  case MessageType::Heartbeat:
     return respond(ReplyCode::Ok);
   case MessageType::Wake:
     std::cout << "Wake requested\n";
