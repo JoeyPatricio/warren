@@ -8,6 +8,8 @@ Type=simple
 # Enable as warren-worker@<user>. Jobs run as that user, in working
 # directories under its home.
 User=%i
+# Jobs submitted without --cwd run here.
+WorkingDirectory=~
 EnvironmentFile=/etc/warren/worker.env
 ExecStart=/usr/local/bin/warren-worker
 Restart=on-failure
