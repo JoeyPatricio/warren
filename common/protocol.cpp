@@ -33,6 +33,7 @@ bool known_type(std::uint8_t value) {
   case MessageType::Heartbeat:
   case MessageType::JobAssign:
   case MessageType::JobFinish:
+  case MessageType::Status:
     return true;
   }
   return false;
@@ -187,4 +188,31 @@ JobSpec read_job(Reader &reader) {
   job.cwd = reader.get_string();
   job.args = reader.get_strings();
   return job;
+}
+
+void write_job_status(Writer &writer, const JobStatus &status) {
+  writer.put_u64(status.id);
+  writer.put_string(status.state);
+  write_job(writer, status.job);
+  writer.put_u64(status.queued_at);
+  writer.put_u64(status.started_at);
+  writer.put_u64(status.finished_at);
+  writer.put_u8(status.exit_code.has_value());
+  writer.put_u8(status.exit_code.value_or(0));
+}
+
+JobStatus read_job_status(Reader &reader) {
+  JobStatus status;
+  status.id = reader.get_u64();
+  status.state = reader.get_string();
+  status.job = read_job(reader);
+  status.queued_at = reader.get_u64();
+  status.started_at = reader.get_u64();
+  status.finished_at = reader.get_u64();
+  bool has_exit_code = reader.get_u8() != 0;
+  std::uint8_t exit_code = reader.get_u8();
+  if (has_exit_code) {
+    status.exit_code = exit_code;
+  }
+  return status;
 }

@@ -1,21 +1,55 @@
 #include "queue.hpp"
 
 #include <iostream>
+#include <iterator>
 #include <memory>
 #include <string_view>
+#include <utility>
 
 int create_jobs_table(sqlite3 *db) {
-  // AUTOINCREMENT keeps the ID of a deleted job from being reused.
-  const char *sql = "CREATE TABLE IF NOT EXISTS jobs ("
-                    "ID INTEGER PRIMARY KEY AUTOINCREMENT, "
-                    "Kind TEXT NOT NULL CHECK (Kind IN ('command', 'agent')), "
-                    "Job BLOB NOT NULL, "
-                    "Cwd TEXT, "
-                    "State TEXT NOT NULL DEFAULT 'queued' CHECK (State IN "
-                    "('queued', 'running', 'done', 'failed', 'cancelled')));";
-  if (sqlite3_exec(db, sql, nullptr, nullptr, nullptr) != SQLITE_OK) {
-    std::cerr << "Could not create jobs table: " << sqlite3_errmsg(db) << "\n";
+  // migrations[i] upgrades a database at user_version i. Append new ones.
+  const char *migrations[] = {
+      // AUTOINCREMENT keeps the ID of a deleted job from being reused.
+      "CREATE TABLE IF NOT EXISTS jobs ("
+      "ID INTEGER PRIMARY KEY AUTOINCREMENT, "
+      "Kind TEXT NOT NULL CHECK (Kind IN ('command', 'agent')), "
+      "Job BLOB NOT NULL, "
+      "Cwd TEXT, "
+      "State TEXT NOT NULL DEFAULT 'queued' CHECK (State IN "
+      "('queued', 'running', 'done', 'failed', 'cancelled')));",
+      // Unix seconds.
+      "ALTER TABLE jobs ADD COLUMN QueuedAt INTEGER; "
+      "ALTER TABLE jobs ADD COLUMN StartedAt INTEGER; "
+      "ALTER TABLE jobs ADD COLUMN FinishedAt INTEGER; "
+      "ALTER TABLE jobs ADD COLUMN ExitCode INTEGER;",
+  };
+  sqlite3_stmt *handle = nullptr;
+  int rc = sqlite3_prepare_v2(db, "PRAGMA user_version;", -1, &handle, nullptr);
+  std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> select(
+      handle, sqlite3_finalize);
+  if (rc == SQLITE_OK) {
+    rc = sqlite3_step(select.get());
+  }
+  if (rc != SQLITE_ROW) {
+    std::cerr << "Could not read the schema version: " << sqlite3_errmsg(db)
+              << "\n";
     return -1;
+  }
+  int version = sqlite3_column_int(select.get(), 0);
+  if (version > static_cast<int>(std::size(migrations))) {
+    std::cerr << "The database is from a newer Hutch\n";
+    return -1;
+  }
+  for (int i = version; i < static_cast<int>(std::size(migrations)); ++i) {
+    // On an error Hutch exits, and closing the database rolls back.
+    std::string sql = std::string("BEGIN; ") + migrations[i] +
+                      " PRAGMA user_version = " + std::to_string(i + 1) +
+                      "; COMMIT;";
+    if (sqlite3_exec(db, sql.c_str(), nullptr, nullptr, nullptr) != SQLITE_OK) {
+      std::cerr << "Could not upgrade the jobs table: " << sqlite3_errmsg(db)
+                << "\n";
+      return -1;
+    }
   }
   return 0;
 }
@@ -30,8 +64,10 @@ std::optional<std::int64_t> queue_job(sqlite3 *db, const char *kind,
   }
   sqlite3_stmt *handle = nullptr;
   int rc = sqlite3_prepare_v2(
-      db, "INSERT INTO jobs (Kind, Job, Cwd) VALUES (?, ?, ?);", -1, &handle,
-      nullptr);
+      db,
+      "INSERT INTO jobs (Kind, Job, Cwd, QueuedAt) VALUES (?, ?, ?, "
+      "CAST(strftime('%s', 'now') AS INTEGER));",
+      -1, &handle, nullptr);
   std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> insert(
       handle, sqlite3_finalize);
   if (rc == SQLITE_OK) {
@@ -53,6 +89,20 @@ std::optional<std::int64_t> queue_job(sqlite3 *db, const char *kind,
     return std::nullopt;
   }
   return sqlite3_last_insert_rowid(db);
+}
+
+// queue_job ends every argument with a NUL. A cut blob ends without one.
+std::vector<std::string> decode_args(sqlite3_stmt *row, int column) {
+  std::string_view encoded(
+      static_cast<const char *>(sqlite3_column_blob(row, column)),
+      sqlite3_column_bytes(row, column));
+  std::vector<std::string> args;
+  while (!encoded.empty()) {
+    std::size_t end = encoded.find('\0');
+    args.emplace_back(encoded.substr(0, end));
+    encoded = end == std::string_view::npos ? "" : encoded.substr(end + 1);
+  }
+  return args;
 }
 
 std::optional<QueuedJob> next_queued_job(sqlite3 *db) {
@@ -81,22 +131,24 @@ std::optional<QueuedJob> next_queued_job(sqlite3 *db) {
   if (const unsigned char *cwd = sqlite3_column_text(select.get(), 3)) {
     job.cwd = reinterpret_cast<const char *>(cwd);
   }
-  // queue_job ends every argument with a NUL.
-  std::string_view encoded(
-      static_cast<const char *>(sqlite3_column_blob(select.get(), 2)),
-      sqlite3_column_bytes(select.get(), 2));
-  while (!encoded.empty()) {
-    std::size_t end = encoded.find('\0');
-    job.args.emplace_back(encoded.substr(0, end));
-    encoded = end == std::string_view::npos ? "" : encoded.substr(end + 1);
-  }
+  job.args = decode_args(select.get(), 2);
   return job;
 }
 
-int set_job_state(sqlite3 *db, std::int64_t id, const char *state) {
+int set_job_state(sqlite3 *db, std::int64_t id, const char *state,
+                  std::optional<std::uint8_t> exit_code) {
   sqlite3_stmt *handle = nullptr;
-  int rc = sqlite3_prepare_v2(db, "UPDATE jobs SET State = ? WHERE ID = ?;", -1,
-                              &handle, nullptr);
+  // A requeued job loses its start time.
+  int rc = sqlite3_prepare_v2(
+      db,
+      "UPDATE jobs SET State = ?1, "
+      "StartedAt = CASE ?1 "
+      "WHEN 'running' THEN CAST(strftime('%s', 'now') AS INTEGER) "
+      "WHEN 'queued' THEN NULL ELSE StartedAt END, "
+      "FinishedAt = CASE WHEN ?1 IN ('done', 'failed', 'cancelled') "
+      "THEN CAST(strftime('%s', 'now') AS INTEGER) END, "
+      "ExitCode = ?3 WHERE ID = ?2;",
+      -1, &handle, nullptr);
   std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> update(
       handle, sqlite3_finalize);
   if (rc == SQLITE_OK) {
@@ -104,6 +156,9 @@ int set_job_state(sqlite3 *db, std::int64_t id, const char *state) {
   }
   if (rc == SQLITE_OK) {
     rc = sqlite3_bind_int64(update.get(), 2, id);
+  }
+  if (rc == SQLITE_OK && exit_code) {
+    rc = sqlite3_bind_int(update.get(), 3, *exit_code);
   }
   if (rc == SQLITE_OK) {
     rc = sqlite3_step(update.get());
@@ -114,4 +169,50 @@ int set_job_state(sqlite3 *db, std::int64_t id, const char *state) {
     return -1;
   }
   return 0;
+}
+
+std::optional<std::vector<JobStatus>> read_jobs(sqlite3 *db, std::int64_t id) {
+  // The list cuts each job's args so its reply stays small.
+  const char *sql =
+      id == 0 ? "SELECT ID, State, Kind, Cwd, substr(Job, 1, 100), QueuedAt, "
+                "StartedAt, FinishedAt, ExitCode FROM jobs ORDER BY ID DESC "
+                "LIMIT 20;"
+              : "SELECT ID, State, Kind, Cwd, Job, QueuedAt, StartedAt, "
+                "FinishedAt, ExitCode FROM jobs WHERE ID = ?;";
+  sqlite3_stmt *handle = nullptr;
+  int rc = sqlite3_prepare_v2(db, sql, -1, &handle, nullptr);
+  std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> select(
+      handle, sqlite3_finalize);
+  if (rc == SQLITE_OK && id != 0) {
+    rc = sqlite3_bind_int64(select.get(), 1, id);
+  }
+  if (rc == SQLITE_OK) {
+    rc = sqlite3_step(select.get());
+  }
+  std::vector<JobStatus> jobs;
+  for (; rc == SQLITE_ROW; rc = sqlite3_step(select.get())) {
+    sqlite3_stmt *row = select.get();
+    auto text = [row](int column) {
+      const unsigned char *value = sqlite3_column_text(row, column);
+      return value ? std::string(reinterpret_cast<const char *>(value))
+                   : std::string();
+    };
+    JobStatus job{static_cast<std::uint64_t>(sqlite3_column_int64(row, 0)),
+                  text(1),
+                  {text(2) == "agent" ? JobKind::Agent : JobKind::Command,
+                   text(3), decode_args(row, 4)},
+                  static_cast<std::uint64_t>(sqlite3_column_int64(row, 5)),
+                  static_cast<std::uint64_t>(sqlite3_column_int64(row, 6)),
+                  static_cast<std::uint64_t>(sqlite3_column_int64(row, 7)),
+                  std::nullopt};
+    if (sqlite3_column_type(row, 8) != SQLITE_NULL) {
+      job.exit_code = sqlite3_column_int(row, 8);
+    }
+    jobs.push_back(std::move(job));
+  }
+  if (rc != SQLITE_DONE) {
+    std::cerr << "Could not read jobs: " << sqlite3_errmsg(db) << "\n";
+    return std::nullopt;
+  }
+  return jobs;
 }

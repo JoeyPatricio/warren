@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -28,6 +29,7 @@ enum class MessageType : std::uint8_t {
   Heartbeat,   // empty. Sent by the worker every heartbeat interval
   JobAssign,   // u64 job ID, then JobSpec. Sent by Hutch to the worker
   JobFinish,   // u64 job ID, u8 exit code. Sent by the worker
+  Status,      // u64 job ID, 0 for recent jobs. Ok body: u32 count, statuses
 };
 
 enum class ReplyCode : std::uint8_t {
@@ -111,3 +113,17 @@ struct JobSpec {
 
 void write_job(Writer &writer, const JobSpec &job);
 JobSpec read_job(Reader &reader);
+
+struct JobStatus {
+  std::uint64_t id;
+  std::string state; // queued, running, done, failed or cancelled
+  JobSpec job;       // kind is Command or Agent
+  // Unix seconds, 0 if the job has not reached that point.
+  std::uint64_t queued_at;
+  std::uint64_t started_at;
+  std::uint64_t finished_at;
+  std::optional<std::uint8_t> exit_code; // set if the worker reported one
+};
+
+void write_job_status(Writer &writer, const JobStatus &status);
+JobStatus read_job_status(Reader &reader);

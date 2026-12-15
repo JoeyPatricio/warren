@@ -186,8 +186,8 @@ Writer finish_job(const std::string &payload, Server &server, int fd) {
   }
   std::cout << "Job " << job_id << " exited with code "
             << static_cast<int>(exit_code) << "\n";
-  if (set_job_state(server.db, job_id, exit_code == 0 ? "done" : "failed") <
-      0) {
+  if (set_job_state(server.db, job_id, exit_code == 0 ? "done" : "failed",
+                    exit_code) < 0) {
     return respond(ReplyCode::Failed, "could not record the job's state");
   }
   server.worker_busy = false;
@@ -249,6 +249,27 @@ Writer handle_submit(const std::string &payload, Server &server) {
   }
   Writer reply = respond(ReplyCode::Ok);
   reply.put_u64(*id);
+  return reply;
+}
+
+Writer handle_status(const std::string &payload, Server &server) {
+  Reader request(payload);
+  std::uint64_t id = request.get_u64();
+  if (!request.done()) {
+    return respond(ReplyCode::BadRequest, "malformed Status");
+  }
+  std::optional<std::vector<JobStatus>> jobs = read_jobs(server.db, id);
+  if (!jobs) {
+    return respond(ReplyCode::Failed, "could not read jobs");
+  }
+  if (id != 0 && jobs->empty()) {
+    return respond(ReplyCode::NotFound, "no job " + std::to_string(id));
+  }
+  Writer reply = respond(ReplyCode::Ok);
+  reply.put_u32(jobs->size());
+  for (const JobStatus &job : *jobs) {
+    write_job_status(reply, job);
+  }
   return reply;
 }
 
@@ -314,6 +335,8 @@ std::optional<Writer> handle_request(const Frame &frame, Server &server, int fd,
     return register_worker(server, fd, client);
   case MessageType::JobFinish:
     return finish_job(frame.payload, server, fd);
+  case MessageType::Status:
+    return handle_status(frame.payload, server);
   case MessageType::Reply:
     if (fd == server.worker) {
       assignment_replied(frame, server);

@@ -34,6 +34,7 @@ The first frame on a connection must be Hello. Any other first frame, or a wrong
 | Heartbeat | 8 | empty | empty |
 | JobAssign | 9 | u64 job ID, then a job. Hutch to worker | empty |
 | JobFinish | 10 | u64 job ID, u8 exit code. Worker to Hutch | empty |
+| Status | 11 | u64 job ID, or 0 for the 20 most recent jobs | u32 count, then that many job statuses |
 
 If no worker is registered, Hutch sends magic packets and holds the reply to Wake until a worker registers. After 120 s it replies Failed instead.
 
@@ -59,3 +60,5 @@ A job is a u8 kind, a string cwd (empty for the worker's default) and a string l
 | Command | 1 | executable and its arguments |
 | Agent | 2 | one prompt |
 | Script | 3 | one saved script name |
+
+A job status is a u64 job ID, a string state, a job, three u64 Unix times for queued, started and finished, a u8 that is 1 if the worker reported an exit code, and a u8 exit code. A time is 0 if the job has not reached it. The state is `queued`, `running`, `done`, `failed` or `cancelled`, and the kind is Command or Agent. Status for one job replies NotFound if there is no such job. The list is newest first, and each job's args are cut to their first 100 bytes, counting a NUL after each arg.
