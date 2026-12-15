@@ -43,6 +43,8 @@ struct Client {
   Clock::time_point deadline;
   bool authenticated = false;
   bool worker = false;
+  // request_id of a Wake whose reply is held until a worker registers.
+  std::optional<std::uint32_t> wake_request = std::nullopt;
 };
 
 struct Server {
@@ -84,6 +86,22 @@ Writer respond(ReplyCode code, std::string message = {}) {
   Writer reply;
   write_reply(reply, {code, std::move(message)});
   return reply;
+}
+
+// Returns false if the reply could not be sent. The caller closes the client.
+bool send_reply(int fd, std::uint32_t request_id, const Writer &body) {
+  std::string reply = encode_frame(MessageType::Reply, request_id, body.bytes);
+  // A partial send would leave half a frame on the stream.
+  ssize_t sent = send(fd, reply.data(), reply.size(), MSG_NOSIGNAL);
+  if (sent == static_cast<ssize_t>(reply.size())) {
+    return true;
+  }
+  if (sent < 0) {
+    std::perror("send");
+  } else {
+    std::cerr << "Reply did not fit in the socket buffer\n";
+  }
+  return false;
 }
 
 // Looks at every byte so the reply time doesn't reveal how much matched.
@@ -153,20 +171,40 @@ Writer register_worker(Server &server, int fd, Client &client) {
   std::cout << "Worker registered\n";
   server.worker = fd;
   client.worker = true;
+  // Waiters keep their wake_timeout deadline. Thump closes the connection
+  // after this reply, and a waiter whose send failed is closed at the deadline.
+  Writer woke = respond(ReplyCode::Ok);
+  woke.put_u8(0);
+  for (auto &[waiter_fd, waiter] : server.clients) {
+    if (waiter.wake_request) {
+      send_reply(waiter_fd, *waiter.wake_request, woke);
+      waiter.wake_request.reset();
+    }
+  }
   return respond(ReplyCode::Ok);
 }
 
-Writer handle_request(const Frame &frame, Server &server, int fd,
-                      Client &client) {
+// Returns nullopt for a Wake whose reply is held until a worker registers.
+std::optional<Writer> handle_request(const Frame &frame, Server &server, int fd,
+                                     Client &client) {
   switch (frame.type) {
   case MessageType::Ping:
   case MessageType::Heartbeat:
     return respond(ReplyCode::Ok);
-  case MessageType::Wake:
+  case MessageType::Wake: {
     std::cout << "Wake requested\n";
-    return send_wol(server.wol_addr) == 0
-               ? respond(ReplyCode::Ok)
-               : respond(ReplyCode::Failed, "could not send wake packet");
+    if (server.worker >= 0) {
+      Writer reply = respond(ReplyCode::Ok);
+      reply.put_u8(1);
+      return reply;
+    }
+    if (send_wol(server.wol_addr) < 0) {
+      return respond(ReplyCode::Failed, "could not send wake packet");
+    }
+    client.wake_request = frame.request_id;
+    client.deadline = Clock::now() + wake_timeout;
+    return std::nullopt;
+  }
   case MessageType::Submit:
     std::cout << "Job submitted\n";
     return handle_submit(frame.payload, server);
@@ -254,7 +292,7 @@ int read_client(Server &server, int fd, Client &client) {
       std::cerr << "Invalid frame from client\n";
       return close_client(server, fd);
     }
-    Writer body;
+    std::optional<Writer> body;
     if (client.authenticated) {
       body = handle_request(frame, server, fd, client);
     } else if (valid_hello(frame, server.token)) {
@@ -264,23 +302,15 @@ int read_client(Server &server, int fd, Client &client) {
       std::cerr << "Rejected client without a valid Hello\n";
       body = respond(ReplyCode::Unauthorized, "missing or wrong token");
     }
-    std::string reply =
-        encode_frame(MessageType::Reply, frame.request_id, body.bytes);
-    // A partial send would leave half a frame on the stream.
-    ssize_t sent = send(fd, reply.data(), reply.size(), MSG_NOSIGNAL);
-    if (sent != static_cast<ssize_t>(reply.size())) {
-      if (sent < 0) {
-        std::perror("send");
-      } else {
-        std::cerr << "Reply did not fit in the socket buffer\n";
-      }
+    if ((body && !send_reply(fd, frame.request_id, *body)) ||
+        !client.authenticated) {
       return close_client(server, fd);
     }
-    if (!client.authenticated) {
-      return close_client(server, fd);
+    // A held Wake keeps the wake_timeout deadline handle_request set.
+    if (!client.wake_request) {
+      client.deadline =
+          Clock::now() + (client.worker ? worker_timeout : client_timeout);
     }
-    client.deadline =
-        Clock::now() + (client.worker ? worker_timeout : client_timeout);
   }
 }
 
@@ -303,7 +333,17 @@ int expire_clients(Server &server) {
     }
   }
   for (int fd : expired) {
-    std::cerr << "Client timed out\n";
+    const Client &client = server.clients.at(fd);
+    if (client.wake_request) {
+      std::cerr << "Wake timed out\n";
+      // The client is closed next, so a failed send needs no handling.
+      send_reply(fd, *client.wake_request,
+                 respond(ReplyCode::Failed,
+                         "worker did not register within " +
+                             std::to_string(wake_timeout.count()) + " s"));
+    } else {
+      std::cerr << "Client timed out\n";
+    }
     if (close_client(server, fd) < 0) {
       return -1;
     }

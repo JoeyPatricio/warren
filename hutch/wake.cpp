@@ -42,15 +42,18 @@ int send_wol(const char *mac_address) {
   broadcastAddr.sin_family = AF_INET;
   broadcastAddr.sin_port = htons(9);
   broadcastAddr.sin_addr.s_addr = htonl(INADDR_BROADCAST);
-  ssize_t sent = sendto(fd, packet, sizeof(packet), 0,
-                        reinterpret_cast<sockaddr *>(&broadcastAddr),
-                        sizeof(broadcastAddr));
-  if (sent < 0) {
-    std::perror("sendto");
-    close(fd);
-    return -1;
+  // UDP broadcast can drop a packet, so send a few.
+  for (int i = 0; i < 3; ++i) {
+    ssize_t sent = sendto(fd, packet, sizeof(packet), 0,
+                          reinterpret_cast<sockaddr *>(&broadcastAddr),
+                          sizeof(broadcastAddr));
+    if (sent < 0) {
+      std::perror("sendto");
+      close(fd);
+      return -1;
+    }
   }
   close(fd);
-  std::cout << "Wake packet sent\n";
+  std::cout << "Wake packets sent\n";
   return 0;
 }

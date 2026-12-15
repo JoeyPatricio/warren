@@ -26,12 +26,14 @@ The first frame on a connection must be Hello. Any other first frame, or a wrong
 |---|---|---|---|
 | Reply | 1 | | |
 | Ping | 2 | empty | empty |
-| Wake | 3 | empty | empty |
+| Wake | 3 | empty | u8, 1 if a worker was already registered |
 | Submit | 4 | job | u64 job ID |
 | ListScripts | 5 | empty | string list of names |
 | Hello | 6 | string token | empty |
 | Register | 7 | empty, worker only. Refused if a worker is already registered | empty |
 | Heartbeat | 8 | empty | empty |
+
+If no worker is registered, Hutch sends magic packets and holds the reply to Wake until a worker registers. After 120 s it replies Failed instead.
 
 Every request gets one Reply: a u8 code, a string message, then the body.
 

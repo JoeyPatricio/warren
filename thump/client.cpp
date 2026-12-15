@@ -55,7 +55,8 @@ std::optional<std::string> exchange(int socket, MessageType type,
 
 std::optional<std::string> send_command(const char *hutch_addr,
                                         const char *token, MessageType type,
-                                        std::string_view payload) {
+                                        std::string_view payload,
+                                        std::chrono::seconds reply_timeout) {
   if (payload.size() > max_payload) {
     std::cerr << "Request is larger than " << max_payload << " bytes\n";
     return std::nullopt;
@@ -84,8 +85,7 @@ std::optional<std::string> send_command(const char *hutch_addr,
     close(clientSocket);
     return std::nullopt;
   }
-  // Allow time in the backlog for Hutch to expire a client.
-  timeval timeout{10, 0};
+  timeval timeout{static_cast<time_t>(reply_timeout.count()), 0};
   if (setsockopt(clientSocket, SOL_SOCKET, SO_RCVTIMEO, &timeout,
                  sizeof(timeout)) < 0) {
     std::perror("setsockopt(SO_RCVTIMEO)");

@@ -12,12 +12,15 @@ constexpr std::uint8_t protocol_version = 1;
 constexpr std::size_t max_payload = 1 << 20;
 // Shared so Hutch can time out a worker that stops sending heartbeats.
 constexpr std::chrono::seconds heartbeat_interval{5};
+// How long Hutch holds a Wake reply waiting for Register. Shared so Thump
+// waits longer than Hutch does.
+constexpr std::chrono::seconds wake_timeout{120};
 
 // These values go on the wire: append new ones, never renumber.
 enum class MessageType : std::uint8_t {
   Reply = 1,   // Reply, then a body that depends on the request
   Ping,        // empty
-  Wake,        // empty
+  Wake,        // empty. Ok body: u8, 1 if a worker was already registered
   Submit,      // JobSpec. Ok body: u64 job ID
   ListScripts, // empty. Ok body: string list of names
   Hello,       // string token. Must be the first frame on a connection
