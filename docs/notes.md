@@ -4,7 +4,6 @@
 
 In implementation order.
 
-- Run a job: Hutch assigns the oldest queued job and the worker reports its exit code.
 - `thump status [id]`
 - Requeue or fail jobs left `running` after a Hutch restart.
 - SQLite WAL mode.
@@ -21,7 +20,8 @@ In implementation order.
 - Agent jobs with `submit --ask`.
 - Check free VRAM before starting a job.
 - `thump status --json`
-- Grafana metrics.
+- Grafana metrics
+- GUI??
 
 ## Job lifecycle
 
