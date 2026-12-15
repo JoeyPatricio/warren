@@ -31,7 +31,8 @@ int connect_socket(const char *hutch_addr) {
               << "\n";
     return -1;
   }
-  int fd = socket(addr->ai_family, addr->ai_socktype, 0);
+  // CLOEXEC, or a job would keep the connection open after the worker exits.
+  int fd = socket(addr->ai_family, addr->ai_socktype | SOCK_CLOEXEC, 0);
   if (fd < 0) {
     std::perror("socket");
     freeaddrinfo(addr);
@@ -56,15 +57,16 @@ int connect_socket(const char *hutch_addr) {
 }
 
 // Sends one handshake frame and waits for its reply. Returns the Ok body, or
-// nullopt after printing why.
-std::optional<std::string> exchange(int socket, MessageType type,
+// nullopt after printing why. Bytes after the reply stay in buffer, since
+// Hutch can send JobAssign right after the Register reply.
+std::optional<std::string> exchange(int socket, std::string &buffer,
+                                    MessageType type,
                                     std::string_view payload) {
   std::string request = encode_frame(type, handshake_id, payload);
   if (send(socket, request.data(), request.size(), MSG_NOSIGNAL) < 0) {
     std::perror("send");
     return std::nullopt;
   }
-  std::string buffer;
   Frame frame;
   Decoded decoded;
   while ((decoded = decode_frame(buffer, frame)) == Decoded::NeedMore) {
@@ -103,7 +105,8 @@ std::optional<std::string> exchange(int socket, MessageType type,
 
 Connection::Connection(Connection &&other) noexcept
     : fd(other.fd), buffer(std::move(other.buffer)), next_id(other.next_id),
-      pending_heartbeat(other.pending_heartbeat) {
+      pending_heartbeat(other.pending_heartbeat),
+      pending_finishes(std::move(other.pending_finishes)) {
   // other's destructor still runs, and must not close the socket.
   other.fd = -1;
 }
@@ -114,7 +117,7 @@ Connection::~Connection() {
   }
 }
 
-void Connection::run() {
+void Connection::run(WorkerState &state) {
   /* Heartbeat timer */
   int timer = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC);
   if (timer < 0) {
@@ -131,9 +134,23 @@ void Connection::run() {
     return;
   }
 
+  // Results from before a reconnect, and frames that came with the handshake.
+  for (const auto &[job_id, exit_code] : state.unreported) {
+    if (report_finish(job_id, exit_code) < 0) {
+      close(timer);
+      return;
+    }
+  }
+  if (handle_buffered(state) < 0) {
+    close(timer);
+    return;
+  }
+
   /* Event loop */
-  pollfd fds[] = {{fd, POLLIN, 0}, {timer, POLLIN, 0}};
+  // poll skips the job entry while its fd is -1.
+  pollfd fds[] = {{fd, POLLIN, 0}, {timer, POLLIN, 0}, {-1, POLLIN, 0}};
   while (true) {
+    fds[2].fd = state.job ? state.job->pidfd : -1;
     if (poll(fds, std::size(fds), -1) < 0) {
       if (errno == EINTR) {
         continue;
@@ -144,7 +161,7 @@ void Connection::run() {
     // Socket first, so a heartbeat reply that arrived alongside the next tick
     // is counted before that tick checks for it. POLLHUP and POLLERR go to
     // read_frames too, and its recv reports them.
-    if (fds[0].revents != 0 && read_frames() < 0) {
+    if (fds[0].revents != 0 && read_frames(state) < 0) {
       break;
     }
     if (fds[1].revents & POLLIN) {
@@ -158,6 +175,9 @@ void Connection::run() {
       if (on_heartbeat_timer() < 0) {
         break;
       }
+    }
+    if ((fds[2].revents & POLLIN) && on_job_exit(state) < 0) {
+      break;
     }
   }
   close(timer);
@@ -174,6 +194,30 @@ std::optional<std::uint32_t> Connection::send_frame(MessageType type,
   return id;
 }
 
+int Connection::send_reply(std::uint32_t request_id, const Reply &reply) {
+  Writer body;
+  write_reply(body, reply);
+  std::string frame = encode_frame(MessageType::Reply, request_id, body.bytes);
+  if (send(fd, frame.data(), frame.size(), MSG_NOSIGNAL) < 0) {
+    std::perror("send");
+    return -1;
+  }
+  return 0;
+}
+
+int Connection::report_finish(std::uint64_t job_id, std::uint8_t exit_code) {
+  Writer request;
+  request.put_u64(job_id);
+  request.put_u8(exit_code);
+  std::optional<std::uint32_t> id =
+      send_frame(MessageType::JobFinish, request.bytes);
+  if (!id) {
+    return -1;
+  }
+  pending_finishes[*id] = job_id;
+  return 0;
+}
+
 int Connection::on_heartbeat_timer() {
   if (pending_heartbeat) {
     std::cerr << "Hutch stopped answering heartbeats\n";
@@ -183,7 +227,18 @@ int Connection::on_heartbeat_timer() {
   return pending_heartbeat ? 0 : -1;
 }
 
-int Connection::read_frames() {
+int Connection::on_job_exit(WorkerState &state) {
+  std::uint64_t job_id = state.job->id;
+  std::uint8_t exit_code = reap_job(*state.job);
+  state.job.reset();
+  std::cout << "Job " << job_id << " exited with code "
+            << static_cast<int>(exit_code) << "\n";
+  // Kept until Hutch acknowledges it, so a reconnect sends it again.
+  state.unreported[job_id] = exit_code;
+  return report_finish(job_id, exit_code);
+}
+
+int Connection::read_frames(WorkerState &state) {
   char chunk[1024];
   ssize_t n = recv(fd, chunk, sizeof(chunk), 0);
   if (n < 0) {
@@ -195,13 +250,17 @@ int Connection::read_frames() {
     return -1;
   }
   buffer.append(chunk, n);
+  return handle_buffered(state);
+}
+
+int Connection::handle_buffered(WorkerState &state) {
   // One recv can hold several frames, or the tail of one and the start of
   // the next.
   Frame frame;
   while (true) {
     switch (decode_frame(buffer, frame)) {
     case Decoded::Frame:
-      if (handle_frame(frame) < 0) {
+      if (handle_frame(frame, state) < 0) {
         return -1;
       }
       break;
@@ -214,14 +273,18 @@ int Connection::read_frames() {
   }
 }
 
-int Connection::handle_frame(const Frame &frame) {
-  // JobAssign goes here later.
+int Connection::handle_frame(const Frame &frame, WorkerState &state) {
+  if (frame.type == MessageType::JobAssign) {
+    return on_job_assign(frame, state);
+  }
   if (frame.type != MessageType::Reply) {
     std::cerr << "Unexpected message type " << static_cast<int>(frame.type)
               << " from Hutch\n";
     return -1;
   }
-  if (frame.request_id != pending_heartbeat) {
+  auto finish = pending_finishes.find(frame.request_id);
+  if (frame.request_id != pending_heartbeat &&
+      finish == pending_finishes.end()) {
     std::cerr << "Hutch replied to unknown request " << frame.request_id
               << "\n";
     return -1;
@@ -236,8 +299,35 @@ int Connection::handle_frame(const Frame &frame) {
     std::cerr << "Hutch: " << reply.message << "\n";
     return -1;
   }
-  pending_heartbeat.reset();
+  if (finish != pending_finishes.end()) {
+    state.unreported.erase(finish->second);
+    pending_finishes.erase(finish);
+  } else {
+    pending_heartbeat.reset();
+  }
   return 0;
+}
+
+int Connection::on_job_assign(const Frame &frame, WorkerState &state) {
+  Reader request(frame.payload);
+  std::uint64_t job_id = request.get_u64();
+  JobSpec job = read_job(request);
+  if (!request.done() || job.kind != JobKind::Command || job.args.empty()) {
+    return send_reply(frame.request_id,
+                      {ReplyCode::BadRequest, "malformed job"});
+  }
+  if (state.job) {
+    return send_reply(
+        frame.request_id,
+        {ReplyCode::Busy, "running job " + std::to_string(state.job->id)});
+  }
+  state.job = start_job(job_id, job);
+  if (!state.job) {
+    return send_reply(frame.request_id,
+                      {ReplyCode::Failed, "could not start job"});
+  }
+  std::cout << "Started job " << job_id << "\n";
+  return send_reply(frame.request_id, {ReplyCode::Ok, {}});
 }
 
 std::optional<Connection> connect_to_hutch(const char *hutch_addr,
@@ -250,8 +340,9 @@ std::optional<Connection> connect_to_hutch(const char *hutch_addr,
   Connection connection(fd);
   Writer hello;
   hello.put_string(token);
-  if (!exchange(connection.fd, MessageType::Hello, hello.bytes) ||
-      !exchange(connection.fd, MessageType::Register, {})) {
+  if (!exchange(connection.fd, connection.buffer, MessageType::Hello,
+                hello.bytes) ||
+      !exchange(connection.fd, connection.buffer, MessageType::Register, {})) {
     return std::nullopt;
   }
   return connection;

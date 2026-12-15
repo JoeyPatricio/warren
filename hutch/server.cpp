@@ -1,4 +1,5 @@
 #include "common/protocol.hpp"
+#include "queue.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -24,9 +25,6 @@
 
 using Scripts = std::map<std::string, std::vector<std::string>>;
 
-std::optional<std::int64_t> queue_job(sqlite3 *db, const char *kind,
-                                      const std::string &cwd,
-                                      const std::vector<std::string> &job);
 std::string unknown_script(const Scripts &scripts, const std::string &name);
 int send_wol(const char *mac_address);
 
@@ -47,6 +45,12 @@ struct Client {
   std::optional<std::uint32_t> wake_request = std::nullopt;
 };
 
+// A JobAssign the worker has not answered yet.
+struct Assignment {
+  std::uint32_t request_id;
+  std::int64_t job_id;
+};
+
 struct Server {
   int epoll;
   int listener;
@@ -57,6 +61,11 @@ struct Server {
   const Scripts &scripts;
   std::unordered_map<int, Client> clients;
   int worker = -1; // fd of the registered worker, -1 if none
+  // Set from JobAssign until JobFinish. A Busy reply also sets it, since the
+  // worker sends JobFinish for the job it is running.
+  bool worker_busy = false;
+  std::optional<Assignment> assignment = std::nullopt;
+  std::uint32_t next_request_id = 1; // for requests to the worker
 };
 
 int watch(int epoll, int fd) {
@@ -88,20 +97,101 @@ Writer respond(ReplyCode code, std::string message = {}) {
   return reply;
 }
 
-// Returns false if the reply could not be sent. The caller closes the client.
-bool send_reply(int fd, std::uint32_t request_id, const Writer &body) {
-  std::string reply = encode_frame(MessageType::Reply, request_id, body.bytes);
+// Returns false if the frame could not be sent. The caller closes the client.
+bool send_frame(int fd, MessageType type, std::uint32_t request_id,
+                const Writer &body) {
+  std::string frame = encode_frame(type, request_id, body.bytes);
   // A partial send would leave half a frame on the stream.
-  ssize_t sent = send(fd, reply.data(), reply.size(), MSG_NOSIGNAL);
-  if (sent == static_cast<ssize_t>(reply.size())) {
+  ssize_t sent = send(fd, frame.data(), frame.size(), MSG_NOSIGNAL);
+  if (sent == static_cast<ssize_t>(frame.size())) {
     return true;
   }
   if (sent < 0) {
     std::perror("send");
   } else {
-    std::cerr << "Reply did not fit in the socket buffer\n";
+    std::cerr << "Frame did not fit in the socket buffer\n";
   }
   return false;
+}
+
+// Sends the oldest queued job to the worker if it is registered and idle.
+void dispatch(Server &server) {
+  if (server.worker < 0 || server.worker_busy || server.assignment) {
+    return;
+  }
+  while (std::optional<QueuedJob> job = next_queued_job(server.db)) {
+    if (job->kind == "agent") {
+      std::cerr << "Job " << job->id << " failed: agent jobs can't run yet\n";
+      if (set_job_state(server.db, job->id, "failed") < 0) {
+        return;
+      }
+      continue;
+    }
+    if (set_job_state(server.db, job->id, "running") < 0) {
+      return;
+    }
+    Writer request;
+    request.put_u64(job->id);
+    write_job(request, {JobKind::Command, job->cwd, job->args});
+    std::uint32_t request_id = server.next_request_id++;
+    if (!send_frame(server.worker, MessageType::JobAssign, request_id,
+                    request)) {
+      // The worker's connection is broken and closes on its next event.
+      set_job_state(server.db, job->id, "queued");
+      return;
+    }
+    std::cout << "Assigned job " << job->id << "\n";
+    server.worker_busy = true;
+    server.assignment = Assignment{request_id, job->id};
+    return;
+  }
+}
+
+// The worker's reply to JobAssign.
+void assignment_replied(const Frame &frame, Server &server) {
+  if (!server.assignment || frame.request_id != server.assignment->request_id) {
+    std::cerr << "Worker replied to unknown request " << frame.request_id
+              << "\n";
+    return;
+  }
+  std::int64_t job_id = server.assignment->job_id;
+  server.assignment.reset();
+  Reader reader(frame.payload);
+  Reply reply = read_reply(reader);
+  if (reader.done() &&
+      (reply.code == ReplyCode::Ok || reply.code == ReplyCode::Busy)) {
+    // A JobFinish for an older job may have cleared it in the meantime.
+    server.worker_busy = true;
+    if (reply.code == ReplyCode::Busy) {
+      std::cout << "Worker is busy, requeued job " << job_id << "\n";
+      set_job_state(server.db, job_id, "queued");
+    }
+    return;
+  }
+  std::cerr << "Worker could not start job " << job_id << ": " << reply.message
+            << "\n";
+  set_job_state(server.db, job_id, "failed");
+  server.worker_busy = false;
+}
+
+Writer finish_job(const std::string &payload, Server &server, int fd) {
+  if (fd != server.worker) {
+    return respond(ReplyCode::BadRequest, "only the worker finishes jobs");
+  }
+  Reader request(payload);
+  std::uint64_t job_id = request.get_u64();
+  std::uint8_t exit_code = request.get_u8();
+  if (!request.done()) {
+    return respond(ReplyCode::BadRequest, "malformed JobFinish");
+  }
+  std::cout << "Job " << job_id << " exited with code "
+            << static_cast<int>(exit_code) << "\n";
+  if (set_job_state(server.db, job_id, exit_code == 0 ? "done" : "failed") <
+      0) {
+    return respond(ReplyCode::Failed, "could not record the job's state");
+  }
+  server.worker_busy = false;
+  return respond(ReplyCode::Ok);
 }
 
 // Looks at every byte so the reply time doesn't reveal how much matched.
@@ -177,14 +267,15 @@ Writer register_worker(Server &server, int fd, Client &client) {
   woke.put_u8(0);
   for (auto &[waiter_fd, waiter] : server.clients) {
     if (waiter.wake_request) {
-      send_reply(waiter_fd, *waiter.wake_request, woke);
+      send_frame(waiter_fd, MessageType::Reply, *waiter.wake_request, woke);
       waiter.wake_request.reset();
     }
   }
   return respond(ReplyCode::Ok);
 }
 
-// Returns nullopt for a Wake whose reply is held until a worker registers.
+// Returns nullopt when there is no reply to send yet: a Wake held until a
+// worker registers, or a Reply from the worker.
 std::optional<Writer> handle_request(const Frame &frame, Server &server, int fd,
                                      Client &client) {
   switch (frame.type) {
@@ -221,7 +312,15 @@ std::optional<Writer> handle_request(const Frame &frame, Server &server, int fd,
     return respond(ReplyCode::BadRequest, "already authenticated");
   case MessageType::Register:
     return register_worker(server, fd, client);
+  case MessageType::JobFinish:
+    return finish_job(frame.payload, server, fd);
   case MessageType::Reply:
+    if (fd == server.worker) {
+      assignment_replied(frame, server);
+      return std::nullopt;
+    }
+    break;
+  case MessageType::JobAssign:
     break;
   }
   std::cerr << "Unexpected message type " << static_cast<int>(frame.type)
@@ -262,6 +361,9 @@ int close_client(Server &server, int fd) {
   if (fd == server.worker) {
     std::cout << "Worker disconnected\n";
     server.worker = -1;
+    // A running job stays running. The worker reports it after reconnecting.
+    server.worker_busy = false;
+    server.assignment.reset();
   }
   close(fd);
   server.clients.erase(fd);
@@ -302,7 +404,8 @@ int read_client(Server &server, int fd, Client &client) {
       std::cerr << "Rejected client without a valid Hello\n";
       body = respond(ReplyCode::Unauthorized, "missing or wrong token");
     }
-    if ((body && !send_reply(fd, frame.request_id, *body)) ||
+    if ((body &&
+         !send_frame(fd, MessageType::Reply, frame.request_id, *body)) ||
         !client.authenticated) {
       return close_client(server, fd);
     }
@@ -311,6 +414,9 @@ int read_client(Server &server, int fd, Client &client) {
       client.deadline =
           Clock::now() + (client.worker ? worker_timeout : client_timeout);
     }
+    // After the reply, so the worker reads its Register reply before any
+    // JobAssign. Trying on every frame also covers Submit and JobFinish.
+    dispatch(server);
   }
 }
 
@@ -337,7 +443,7 @@ int expire_clients(Server &server) {
     if (client.wake_request) {
       std::cerr << "Wake timed out\n";
       // The client is closed next, so a failed send needs no handling.
-      send_reply(fd, *client.wake_request,
+      send_frame(fd, MessageType::Reply, *client.wake_request,
                  respond(ReplyCode::Failed,
                          "worker did not register within " +
                              std::to_string(wake_timeout.count()) + " s"));

@@ -32,8 +32,14 @@ The first frame on a connection must be Hello. Any other first frame, or a wrong
 | Hello | 6 | string token | empty |
 | Register | 7 | empty, worker only. Refused if a worker is already registered | empty |
 | Heartbeat | 8 | empty | empty |
+| JobAssign | 9 | u64 job ID, then a job. Hutch to worker | empty |
+| JobFinish | 10 | u64 job ID, u8 exit code. Worker to Hutch | empty |
 
 If no worker is registered, Hutch sends magic packets and holds the reply to Wake until a worker registers. After 120 s it replies Failed instead.
+
+Hutch and the worker both send requests on the worker's connection. Each side numbers its own requests and matches Replies to them.
+
+The worker runs one job at a time and answers JobAssign with Busy while it runs one. Hutch then requeues the job and waits for JobFinish. The exit code of a job killed by a signal is 128 plus the signal number. A job that could not chdir or exec exits with 127.
 
 Every request gets one Reply: a u8 code, a string message, then the body.
 
@@ -44,6 +50,7 @@ Every request gets one Reply: a u8 code, a string message, then the body.
 | NotFound | 2 |
 | Failed | 3 |
 | Unauthorized | 4 |
+| Busy | 5 |
 
 A job is a u8 kind, a string cwd (empty for the worker's default) and a string list of args.
 

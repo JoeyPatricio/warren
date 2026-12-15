@@ -26,6 +26,8 @@ enum class MessageType : std::uint8_t {
   Hello,       // string token. Must be the first frame on a connection
   Register,    // empty. Sent by the worker right after Hello
   Heartbeat,   // empty. Sent by the worker every heartbeat interval
+  JobAssign,   // u64 job ID, then JobSpec. Sent by Hutch to the worker
+  JobFinish,   // u64 job ID, u8 exit code. Sent by the worker
 };
 
 enum class ReplyCode : std::uint8_t {
@@ -34,6 +36,7 @@ enum class ReplyCode : std::uint8_t {
   NotFound,
   Failed,
   Unauthorized, // Hutch closes the connection after sending this
+  Busy,         // the worker is already running a job
 };
 
 // Hutch resolves a Script job to a Command before queueing it.

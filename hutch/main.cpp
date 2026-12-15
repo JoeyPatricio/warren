@@ -1,4 +1,5 @@
 #include "common/protocol.hpp"
+#include "queue.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -14,7 +15,6 @@
 
 using Scripts = std::map<std::string, std::vector<std::string>>;
 
-int create_jobs_table(sqlite3 *db);
 std::optional<Scripts> load_scripts(const char *path);
 int run_server(int listener, const char *token, const char *wol_addr,
                sqlite3 *db, const Scripts &scripts);
