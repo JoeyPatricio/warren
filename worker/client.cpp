@@ -331,7 +331,8 @@ int Connection::on_job_assign(const Frame &frame, WorkerState &state) {
 }
 
 std::optional<Connection> connect_to_hutch(const char *hutch_addr,
-                                           const char *token) {
+                                           const char *token,
+                                           const WorkerState &state) {
   int fd = connect_socket(hutch_addr);
   if (fd < 0) {
     return std::nullopt;
@@ -340,9 +341,19 @@ std::optional<Connection> connect_to_hutch(const char *hutch_addr,
   Connection connection(fd);
   Writer hello;
   hello.put_string(token);
+  // Hutch requeues any running job not listed here.
+  Writer jobs;
+  jobs.put_u32(state.unreported.size() + (state.job ? 1 : 0));
+  if (state.job) {
+    jobs.put_u64(state.job->id);
+  }
+  for (const auto &[job_id, exit_code] : state.unreported) {
+    jobs.put_u64(job_id);
+  }
   if (!exchange(connection.fd, connection.buffer, MessageType::Hello,
                 hello.bytes) ||
-      !exchange(connection.fd, connection.buffer, MessageType::Register, {})) {
+      !exchange(connection.fd, connection.buffer, MessageType::Register,
+                jobs.bytes)) {
     return std::nullopt;
   }
   return connection;

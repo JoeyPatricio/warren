@@ -1,5 +1,6 @@
 #include "queue.hpp"
 
+#include <algorithm>
 #include <iostream>
 #include <iterator>
 #include <memory>
@@ -167,6 +168,35 @@ int set_job_state(sqlite3 *db, std::int64_t id, const char *state,
     std::cerr << "Could not mark job " << id << " " << state << ": "
               << sqlite3_errmsg(db) << "\n";
     return -1;
+  }
+  return 0;
+}
+
+int requeue_lost_jobs(sqlite3 *db, const std::vector<std::uint64_t> &held) {
+  sqlite3_stmt *handle = nullptr;
+  int rc = sqlite3_prepare_v2(
+      db, "SELECT ID FROM jobs WHERE State = 'running';", -1, &handle, nullptr);
+  std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> select(
+      handle, sqlite3_finalize);
+  if (rc == SQLITE_OK) {
+    rc = sqlite3_step(select.get());
+  }
+  std::vector<std::int64_t> lost;
+  for (; rc == SQLITE_ROW; rc = sqlite3_step(select.get())) {
+    std::int64_t id = sqlite3_column_int64(select.get(), 0);
+    if (std::find(held.begin(), held.end(), id) == held.end()) {
+      lost.push_back(id);
+    }
+  }
+  if (rc != SQLITE_DONE) {
+    std::cerr << "Could not read running jobs: " << sqlite3_errmsg(db) << "\n";
+    return -1;
+  }
+  for (std::int64_t id : lost) {
+    if (set_job_state(db, id, "queued") < 0) {
+      return -1;
+    }
+    std::cout << "Requeued job " << id << ", which the worker does not have\n";
   }
   return 0;
 }

@@ -30,13 +30,15 @@ The first frame on a connection must be Hello. Any other first frame, or a wrong
 | Submit | 4 | job | u64 job ID |
 | ListScripts | 5 | empty | string list of names |
 | Hello | 6 | string token | empty |
-| Register | 7 | empty, worker only. Refused if a worker is already registered | empty |
+| Register | 7 | u32 count, then that many u64 job IDs. Worker only. Refused if a worker is already registered | empty |
 | Heartbeat | 8 | empty | empty |
 | JobAssign | 9 | u64 job ID, then a job. Hutch to worker | empty |
 | JobFinish | 10 | u64 job ID, u8 exit code. Worker to Hutch | empty |
 | Status | 11 | u64 job ID, or 0 for the 20 most recent jobs | u32 count, then that many job statuses |
 
 If no worker is registered, Hutch sends magic packets and holds the reply to Wake until a worker registers. After 120 s it replies Failed instead.
+
+Register lists the job the worker is running and the finished jobs whose JobFinish Hutch has not acknowledged. Hutch requeues every other `running` job, since a restart of Hutch or the worker lost it.
 
 Hutch and the worker both send requests on the worker's connection. Each side numbers its own requests and matches Replies to them.
 

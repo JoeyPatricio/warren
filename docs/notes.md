@@ -4,7 +4,6 @@
 
 In implementation order.
 
-- Requeue or fail jobs left `running` after a Hutch restart.
 - SQLite WAL mode.
 - Job leases renewed by heartbeats, with a retry limit.
 - `thump cancel <id>`

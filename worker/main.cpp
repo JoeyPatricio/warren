@@ -26,7 +26,7 @@ int main() {
   for (;;) {
     // Scoped to one pass, so the socket closes before the retry.
     if (std::optional<Connection> connection =
-            connect_to_hutch(hutch_addr, token)) {
+            connect_to_hutch(hutch_addr, token, state)) {
       connection->run(state);
     }
     std::this_thread::sleep_for(retry_delay);

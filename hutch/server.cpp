@@ -275,9 +275,24 @@ Writer handle_status(const std::string &payload, Server &server) {
 
 // Hutch drives one workstation, so a second Register is refused. The worker
 // retries, and gets in once Hutch notices the old connection is gone.
-Writer register_worker(Server &server, int fd, Client &client) {
+Writer register_worker(const std::string &payload, Server &server, int fd,
+                       Client &client) {
   if (server.worker >= 0) {
     return respond(ReplyCode::BadRequest, "a worker is already registered");
+  }
+  Reader request(payload);
+  std::uint32_t count = request.get_u32();
+  std::vector<std::uint64_t> held;
+  // The payload limit bounds a real count, so a bad one can't allocate much.
+  for (std::uint32_t i = 0; i < count && i <= max_payload / 8; ++i) {
+    held.push_back(request.get_u64());
+  }
+  if (!request.done()) {
+    return respond(ReplyCode::BadRequest, "malformed Register");
+  }
+  // Any other running job was lost when Hutch or the worker restarted.
+  if (requeue_lost_jobs(server.db, held) < 0) {
+    return respond(ReplyCode::Failed, "could not requeue lost jobs");
   }
   std::cout << "Worker registered\n";
   server.worker = fd;
@@ -332,7 +347,7 @@ std::optional<Writer> handle_request(const Frame &frame, Server &server, int fd,
   case MessageType::Hello:
     return respond(ReplyCode::BadRequest, "already authenticated");
   case MessageType::Register:
-    return register_worker(server, fd, client);
+    return register_worker(frame.payload, server, fd, client);
   case MessageType::JobFinish:
     return finish_job(frame.payload, server, fd);
   case MessageType::Status:
@@ -384,7 +399,8 @@ int close_client(Server &server, int fd) {
   if (fd == server.worker) {
     std::cout << "Worker disconnected\n";
     server.worker = -1;
-    // A running job stays running. The worker reports it after reconnecting.
+    // A running job stays running until the worker registers again and says
+    // whether it still has it.
     server.worker_busy = false;
     server.assignment.reset();
   }

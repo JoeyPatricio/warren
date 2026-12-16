@@ -25,7 +25,7 @@ enum class MessageType : std::uint8_t {
   Submit,      // JobSpec. Ok body: u64 job ID
   ListScripts, // empty. Ok body: string list of names
   Hello,       // string token. Must be the first frame on a connection
-  Register,    // empty. Sent by the worker right after Hello
+  Register,    // u32 count, u64 job IDs the worker holds. Sent after Hello
   Heartbeat,   // empty. Sent by the worker every heartbeat interval
   JobAssign,   // u64 job ID, then JobSpec. Sent by Hutch to the worker
   JobFinish,   // u64 job ID, u8 exit code. Sent by the worker

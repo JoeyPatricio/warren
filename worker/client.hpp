@@ -33,7 +33,8 @@ public:
 private:
   explicit Connection(int fd) : fd(fd) {}
   friend std::optional<Connection> connect_to_hutch(const char *hutch_addr,
-                                                    const char *token);
+                                                    const char *token,
+                                                    const WorkerState &state);
 
   // Returns the request ID, or nullopt if send failed.
   std::optional<std::uint32_t> send_frame(MessageType type,
@@ -56,7 +57,8 @@ private:
   std::map<std::uint32_t, std::uint64_t> pending_finishes;
 };
 
-// Connects, sends Hello with the token, then Register. Returns nullopt after
-// printing why if any step fails.
+// Connects, sends Hello with the token, then Register with the jobs in state.
+// Returns nullopt after printing why if any step fails.
 std::optional<Connection> connect_to_hutch(const char *hutch_addr,
-                                           const char *token);
+                                           const char *token,
+                                           const WorkerState &state);
