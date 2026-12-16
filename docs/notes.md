@@ -4,7 +4,6 @@
 
 In implementation order.
 
-- SQLite WAL mode.
 - Job leases renewed by heartbeats, with a retry limit.
 - `thump cancel <id>`
 - Short and normal queues, weighted 3:1.

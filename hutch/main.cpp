@@ -55,6 +55,28 @@ int main() {
               << sqlite3_errmsg(db.get()) << "\n";
     return 1;
   }
+  // SQLite answers with the mode it ended up in, which is not an error when
+  // it refuses WAL.
+  sqlite3_stmt *pragma = nullptr;
+  int rc = sqlite3_prepare_v2(db.get(), "PRAGMA journal_mode = WAL;", -1,
+                              &pragma, nullptr);
+  std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> journal(
+      pragma, sqlite3_finalize);
+  if (rc == SQLITE_OK) {
+    rc = sqlite3_step(journal.get());
+  }
+  if (rc != SQLITE_ROW) {
+    std::cerr << "Could not set the journal mode: " << sqlite3_errmsg(db.get())
+              << "\n";
+    return 1;
+  }
+  std::string mode =
+      reinterpret_cast<const char *>(sqlite3_column_text(journal.get(), 0));
+  if (mode != "wal") {
+    std::cerr << "SQLite kept journal mode " << mode << " instead of wal\n";
+    return 1;
+  }
+  journal.reset();
   if (create_jobs_table(db.get()) < 0) {
     return 1;
   }
