@@ -23,6 +23,8 @@ int create_jobs_table(sqlite3 *db) {
       "ALTER TABLE jobs ADD COLUMN StartedAt INTEGER; "
       "ALTER TABLE jobs ADD COLUMN FinishedAt INTEGER; "
       "ALTER TABLE jobs ADD COLUMN ExitCode INTEGER;",
+      // Times the job was lost and requeued.
+      "ALTER TABLE jobs ADD COLUMN Retries INTEGER NOT NULL DEFAULT 0;",
   };
   sqlite3_stmt *handle = nullptr;
   int rc = sqlite3_prepare_v2(db, "PRAGMA user_version;", -1, &handle, nullptr);
@@ -172,31 +174,80 @@ int set_job_state(sqlite3 *db, std::int64_t id, const char *state,
   return 0;
 }
 
-int requeue_lost_jobs(sqlite3 *db, const std::vector<std::uint64_t> &held) {
+// A job lost this many times fails instead of going back to the queue.
+constexpr int max_retries = 2;
+
+int retry_job(sqlite3 *db, std::int64_t id) {
   sqlite3_stmt *handle = nullptr;
-  int rc = sqlite3_prepare_v2(
-      db, "SELECT ID FROM jobs WHERE State = 'running';", -1, &handle, nullptr);
+  int rc = sqlite3_prepare_v2(db,
+                              "UPDATE jobs SET State = 'queued', StartedAt = "
+                              "NULL, Retries = Retries + 1 WHERE ID = ?;",
+                              -1, &handle, nullptr);
+  std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> update(
+      handle, sqlite3_finalize);
+  if (rc == SQLITE_OK) {
+    rc = sqlite3_bind_int64(update.get(), 1, id);
+  }
+  if (rc == SQLITE_OK) {
+    rc = sqlite3_step(update.get());
+  }
+  if (rc != SQLITE_DONE) {
+    std::cerr << "Could not requeue job " << id << ": " << sqlite3_errmsg(db)
+              << "\n";
+    return -1;
+  }
+  return 0;
+}
+
+int reconcile_jobs(sqlite3 *db, const std::vector<std::uint64_t> &held) {
+  sqlite3_stmt *handle = nullptr;
+  int rc = sqlite3_prepare_v2(db,
+                              "SELECT ID, State = 'running', Retries FROM jobs "
+                              "WHERE State IN ('queued', 'running');",
+                              -1, &handle, nullptr);
   std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> select(
       handle, sqlite3_finalize);
   if (rc == SQLITE_OK) {
     rc = sqlite3_step(select.get());
   }
-  std::vector<std::int64_t> lost;
+  struct Unfinished {
+    std::int64_t id;
+    bool running;
+    int retries;
+  };
+  std::vector<Unfinished> jobs;
   for (; rc == SQLITE_ROW; rc = sqlite3_step(select.get())) {
-    std::int64_t id = sqlite3_column_int64(select.get(), 0);
-    if (std::find(held.begin(), held.end(), id) == held.end()) {
-      lost.push_back(id);
-    }
+    jobs.push_back({sqlite3_column_int64(select.get(), 0),
+                    sqlite3_column_int(select.get(), 1) != 0,
+                    sqlite3_column_int(select.get(), 2)});
   }
   if (rc != SQLITE_DONE) {
-    std::cerr << "Could not read running jobs: " << sqlite3_errmsg(db) << "\n";
+    std::cerr << "Could not read unfinished jobs: " << sqlite3_errmsg(db)
+              << "\n";
     return -1;
   }
-  for (std::int64_t id : lost) {
-    if (set_job_state(db, id, "queued") < 0) {
-      return -1;
+  for (const Unfinished &job : jobs) {
+    bool is_held = std::find(held.begin(), held.end(),
+                             static_cast<std::uint64_t>(job.id)) != held.end();
+    if (is_held && !job.running) {
+      // Requeued when its lease expired, but the worker kept it.
+      if (set_job_state(db, job.id, "running") < 0) {
+        return -1;
+      }
+      std::cout << "Worker still has job " << job.id << "\n";
+    } else if (!is_held && job.running && job.retries < max_retries) {
+      if (retry_job(db, job.id) < 0) {
+        return -1;
+      }
+      std::cout << "Requeued lost job " << job.id << ", retry "
+                << job.retries + 1 << " of " << max_retries << "\n";
+    } else if (!is_held && job.running) {
+      if (set_job_state(db, job.id, "failed") < 0) {
+        return -1;
+      }
+      std::cout << "Job " << job.id << " failed: lost " << job.retries + 1
+                << " times\n";
     }
-    std::cout << "Requeued job " << id << ", which the worker does not have\n";
   }
   return 0;
 }

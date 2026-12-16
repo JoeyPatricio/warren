@@ -35,6 +35,11 @@ constexpr size_t max_clients = 64;
 constexpr std::chrono::seconds client_timeout{5};
 // A worker is idle between heartbeats, so its limit lets two go missing.
 constexpr std::chrono::seconds worker_timeout{heartbeat_interval * 3};
+// How long running jobs stay running after the worker was last heard from.
+// Long enough for the worker to reconnect after a network drop.
+constexpr std::chrono::seconds lease_duration{60};
+static_assert(lease_duration > worker_timeout,
+              "a registered worker must not lose its lease");
 
 struct Client {
   std::string buffer;
@@ -66,6 +71,9 @@ struct Server {
   bool worker_busy = false;
   std::optional<Assignment> assignment = std::nullopt;
   std::uint32_t next_request_id = 1; // for requests to the worker
+  // When the running jobs are lost unless the worker is heard from. Every
+  // running job is the worker's once it registers, so one lease covers them.
+  std::optional<Clock::time_point> lease_deadline = std::nullopt;
 };
 
 int watch(int epoll, int fd) {
@@ -291,8 +299,8 @@ Writer register_worker(const std::string &payload, Server &server, int fd,
     return respond(ReplyCode::BadRequest, "malformed Register");
   }
   // Any other running job was lost when Hutch or the worker restarted.
-  if (requeue_lost_jobs(server.db, held) < 0) {
-    return respond(ReplyCode::Failed, "could not requeue lost jobs");
+  if (reconcile_jobs(server.db, held) < 0) {
+    return respond(ReplyCode::Failed, "could not reconcile jobs");
   }
   std::cout << "Worker registered\n";
   server.worker = fd;
@@ -399,8 +407,8 @@ int close_client(Server &server, int fd) {
   if (fd == server.worker) {
     std::cout << "Worker disconnected\n";
     server.worker = -1;
-    // A running job stays running until the worker registers again and says
-    // whether it still has it.
+    // Running jobs stay running until the worker registers again and says
+    // which it still has, or its lease expires.
     server.worker_busy = false;
     server.assignment.reset();
   }
@@ -453,13 +461,17 @@ int read_client(Server &server, int fd, Client &client) {
       client.deadline =
           Clock::now() + (client.worker ? worker_timeout : client_timeout);
     }
+    // Heartbeats keep this going while the worker has nothing else to send.
+    if (client.worker) {
+      server.lease_deadline = Clock::now() + lease_duration;
+    }
     // After the reply, so the worker reads its Register reply before any
     // JobAssign. Trying on every frame also covers Submit and JobFinish.
     dispatch(server);
   }
 }
 
-int expire_clients(Server &server) {
+int on_timer(Server &server) {
   // Accepting a client can rearm the timer between epoll_wait and read.
   std::uint64_t expirations;
   if (read(server.timer, &expirations, sizeof(expirations)) < 0 &&
@@ -493,7 +505,15 @@ int expire_clients(Server &server) {
       return -1;
     }
   }
-  return server.clients.empty() ? 0 : arm_timer(server.timer, next - now);
+  if (server.lease_deadline && *server.lease_deadline <= now) {
+    server.lease_deadline.reset();
+    // Any database error is printed, and the jobs wait for the next Register.
+    reconcile_jobs(server.db, {});
+  } else if (server.lease_deadline) {
+    next = std::min(next, *server.lease_deadline);
+  }
+  return next == Clock::time_point::max() ? 0
+                                          : arm_timer(server.timer, next - now);
 }
 
 // The listener must be nonblocking.
@@ -527,6 +547,12 @@ int run_server(int listener, const char *token, const char *wol_addr,
     return -1;
   }
   Server server{epoll, listener, timer, token, wol_addr, db, scripts, {}};
+  // Jobs left running by the previous Hutch get a full lease, so the worker
+  // can register and report them first.
+  server.lease_deadline = Clock::now() + lease_duration;
+  if (arm_timer(timer, lease_duration) < 0) {
+    return -1;
+  }
   epoll_event events[16];
   while (true) {
     int count = epoll_wait(epoll, events, std::size(events), -1);
@@ -545,7 +571,7 @@ int run_server(int listener, const char *token, const char *wol_addr,
       } else if (fd == listener) {
         result = accept_client(server);
       } else if (fd == timer) {
-        result = expire_clients(server);
+        result = on_timer(server);
       } else if (auto client = server.clients.find(fd);
                  client != server.clients.end()) {
         // A timer event in this batch may have expired the client.

@@ -4,7 +4,6 @@
 
 In implementation order.
 
-- Job leases renewed by heartbeats, with a retry limit.
 - `thump cancel <id>`
 - Short and normal queues, weighted 3:1.
 - Failure tests: kill the worker mid-job, reboot the Pi mid-queue.
@@ -26,7 +25,7 @@ In implementation order.
 2. If no worker is connected, Hutch wakes the workstation and waits for it to register.
 3. Hutch assigns the next job to the idle worker with a lease.
 4. The worker runs the job. Heartbeats renew the lease.
-5. The job ends `done` or `failed`. Failed jobs retry up to a limit.
+5. The job ends `done` or `failed`. A job whose lease expires is requeued, up to a retry limit.
 6. The worker suspends after about 20 minutes idle.
 
 The wire format is in [protocol.md](protocol.md).
