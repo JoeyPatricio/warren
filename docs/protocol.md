@@ -26,7 +26,7 @@ The first frame on a connection must be Hello. Any other first frame, or a wrong
 |---|---|---|---|
 | Reply | 1 | | |
 | Ping | 2 | empty | empty |
-| Wake | 3 | empty | u8, 1 if a worker was already registered |
+| Wake | 3 | u8, 1 to hold the worker awake | u8, 1 if a worker was already registered |
 | Submit | 4 | job, then u8 queue | u64 job ID |
 | ListScripts | 5 | empty | string list of names |
 | Hello | 6 | string token | empty |
@@ -34,12 +34,14 @@ The first frame on a connection must be Hello. Any other first frame, or a wrong
 | Heartbeat | 8 | empty | empty |
 | JobAssign | 9 | u64 job ID, then a job. Hutch to worker | empty |
 | JobFinish | 10 | u64 job ID, u8 exit code. Worker to Hutch | empty |
-| Status | 11 | u64 job ID, or 0 for the 20 most recent jobs | u8, 1 if a worker is registered, then u32 count, then that many job statuses |
+| Status | 11 | u64 job ID, or 0 for the 20 most recent jobs | u8, 1 if a worker is registered, u64 Unix time the hold started or 0, then u32 count, then that many job statuses |
 | Cancel | 12 | u64 job ID | empty |
 | JobCancel | 13 | u64 job ID. Hutch to worker | empty |
 | Suspend | 14 | empty. Hutch to worker | empty |
 
 If no worker is registered, Hutch sends magic packets and holds the reply to Wake until a worker registers. After 120 s it replies Failed instead.
+
+A Wake with hold set keeps Hutch from suspending the worker when it is idle. The hold has no end time and lasts until Sleep. Hutch keeps it in memory only, so a restart drops it.
 
 After queuing a job, Hutch sends magic packets if no worker is registered. It does the same when a lost job is requeued, and 60 s after it starts if jobs are queued. While jobs are queued and no worker is registered, it sends them again every 60 s, and also when the worker disconnects.
 

@@ -99,6 +99,7 @@ int run_status(const Context &context, const Args &args) {
   }
   Reader reply(*body);
   bool awake = reply.get_u8() != 0;
+  std::uint64_t held_since = reply.get_u64();
   std::uint32_t count = reply.get_u32();
   std::vector<JobStatus> jobs;
   // Every status takes more than a byte, so a corrupt count stops early and
@@ -111,7 +112,11 @@ int run_status(const Context &context, const Args &args) {
     return 1;
   }
   if (id == 0) {
-    std::cout << "Workstation: " << (awake ? "awake" : "asleep") << "\n\n";
+    std::cout << "Workstation: " << (awake ? "awake" : "asleep");
+    if (held_since != 0) {
+      std::cout << ", held since " << local_time(held_since);
+    }
+    std::cout << "\n\n";
     print_list(jobs);
   } else {
     print_job(jobs[0]);

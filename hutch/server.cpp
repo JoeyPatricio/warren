@@ -7,6 +7,7 @@
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
+#include <ctime>
 #include <iostream>
 #include <iterator>
 #include <map>
@@ -94,6 +95,9 @@ struct Server {
   std::optional<Clock::time_point> idle_since = std::nullopt;
   // Set from Suspend until the worker refuses or disconnects.
   std::optional<std::uint32_t> suspend_request = std::nullopt;
+  // Unix time thump wake --hold set the hold. A held worker is never idle.
+  // Kept in memory only, so a Hutch restart drops the hold.
+  std::optional<std::uint64_t> held_since = std::nullopt;
 };
 
 int watch(int epoll, int fd) {
@@ -359,7 +363,7 @@ void send_cancel(Server &server, std::int64_t job_id) {
 // After dispatch, an idle worker means both queues are empty.
 void track_idle(Server &server) {
   if (server.worker < 0 || server.worker_busy || server.assignment ||
-      server.suspend_request) {
+      server.suspend_request || server.held_since) {
     server.idle_since.reset();
   } else if (!server.idle_since) {
     server.idle_since = Clock::now();
@@ -439,6 +443,7 @@ Writer handle_status(const std::string &payload, Server &server) {
   }
   Writer reply = respond(ReplyCode::Ok);
   reply.put_u8(server.worker >= 0 ? 1 : 0);
+  reply.put_u64(server.held_since.value_or(0));
   reply.put_u32(jobs->size());
   for (const JobStatus &job : *jobs) {
     write_job_status(reply, job);
@@ -498,7 +503,16 @@ std::optional<Writer> handle_request(const Frame &frame, Server &server, int fd,
   case MessageType::Heartbeat:
     return respond(ReplyCode::Ok);
   case MessageType::Wake: {
+    Reader request(frame.payload);
+    bool hold = request.get_u8() != 0;
+    if (!request.done()) {
+      return respond(ReplyCode::BadRequest, "malformed Wake");
+    }
     std::cout << "Wake requested\n";
+    if (hold && !server.held_since) {
+      std::cout << "Holding the worker awake\n";
+      server.held_since = std::time(nullptr);
+    }
     if (server.worker >= 0) {
       Writer reply = respond(ReplyCode::Ok);
       reply.put_u8(1);

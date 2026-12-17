@@ -21,7 +21,8 @@ constexpr std::chrono::seconds wake_timeout{120};
 enum class MessageType : std::uint8_t {
   Reply = 1,   // Reply, then a body that depends on the request
   Ping,        // empty
-  Wake,        // empty. Ok body: u8, 1 if a worker was already registered
+  Wake,        // u8, 1 to hold. Ok body: u8, 1 if a worker was already
+               // registered
   Submit,      // JobSpec, then u8 Queue. Ok body: u64 job ID
   ListScripts, // empty. Ok body: string list of names
   Hello,       // string token. Must be the first frame on a connection
@@ -29,8 +30,8 @@ enum class MessageType : std::uint8_t {
   Heartbeat,   // empty. Sent by the worker every heartbeat interval
   JobAssign,   // u64 job ID, then JobSpec. Sent by Hutch to the worker
   JobFinish,   // u64 job ID, u8 exit code. Sent by the worker
-  Status,      // u64 job ID, 0 for recent jobs. Ok body: u8 awake, u32 count,
-               // statuses
+  Status,      // u64 job ID, 0 for recent jobs. Ok body: u8 awake, u64 hold
+               // start, u32 count, statuses
   Cancel,      // u64 job ID. Ok body: empty
   JobCancel,   // u64 job ID. Sent by Hutch to the worker
   Suspend,     // empty. Sent by Hutch to the worker
