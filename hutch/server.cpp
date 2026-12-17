@@ -42,6 +42,9 @@ constexpr std::chrono::seconds worker_timeout{heartbeat_interval * 3};
 constexpr std::chrono::seconds lease_duration{60};
 static_assert(lease_duration > worker_timeout,
               "a registered worker must not lose its lease");
+// How often Hutch sends wake packets again while jobs wait for a worker.
+// Covers a lost packet and one sent while the workstation was going down.
+constexpr std::chrono::seconds wake_retry{60};
 
 struct Client {
   std::string buffer;
@@ -83,6 +86,8 @@ struct Server {
   // When the running jobs are lost unless the worker is heard from. Every
   // running job is the worker's once it registers, so one lease covers them.
   std::optional<Clock::time_point> lease_deadline = std::nullopt;
+  // When wake_for_jobs runs again, set while jobs wait for a worker.
+  std::optional<Clock::time_point> next_wake = std::nullopt;
 };
 
 int watch(int epoll, int fd) {
@@ -192,6 +197,7 @@ void wake_for_jobs(Server &server) {
   if (send_wol(server.wol_addr) < 0) {
     std::cerr << "Could not wake the worker for queued jobs\n";
   }
+  server.next_wake = Clock::now() + wake_retry;
 }
 
 // Returns nullopt if there is no such job, or after printing a database error.
@@ -548,6 +554,7 @@ int close_client(Server &server, int fd) {
     server.assignment.reset();
     server.cancels_to_send.clear();
     server.cancel_requests.clear();
+    wake_for_jobs(server);
   }
   close(fd);
   server.clients.erase(fd);
@@ -651,6 +658,14 @@ int on_timer(Server &server) {
     wake_for_jobs(server);
   } else if (server.lease_deadline) {
     next = std::min(next, *server.lease_deadline);
+  }
+  if (server.next_wake && *server.next_wake <= now) {
+    server.next_wake.reset();
+    wake_for_jobs(server);
+  }
+  // wake_for_jobs may have set it again.
+  if (server.next_wake) {
+    next = std::min(next, *server.next_wake);
   }
   return next == Clock::time_point::max() ? 0
                                           : arm_timer(server.timer, next - now);
