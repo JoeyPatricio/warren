@@ -27,7 +27,7 @@ The first frame on a connection must be Hello. Any other first frame, or a wrong
 | Reply | 1 | | |
 | Ping | 2 | empty | empty |
 | Wake | 3 | empty | u8, 1 if a worker was already registered |
-| Submit | 4 | job | u64 job ID |
+| Submit | 4 | job, then u8 queue | u64 job ID |
 | ListScripts | 5 | empty | string list of names |
 | Hello | 6 | string token | empty |
 | Register | 7 | u32 count, then that many u64 job IDs. Worker only. Refused if a worker is already registered | empty |
@@ -60,6 +60,8 @@ Every request gets one Reply: a u8 code, a string message, then the body.
 | Failed | 3 |
 | Unauthorized | 4 |
 | Busy | 5 |
+
+A queue is Normal (1) or Short (2). While both queues have jobs, Hutch dispatches 3 short jobs for each normal job.
 
 A job is a u8 kind, a string cwd (empty for the worker's default) and a string list of args.
 

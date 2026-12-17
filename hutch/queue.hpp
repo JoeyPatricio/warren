@@ -16,12 +16,14 @@ struct QueuedJob {
 };
 
 int create_jobs_table(sqlite3 *db);
+// queue is "short" or "normal".
 std::optional<std::int64_t> queue_job(sqlite3 *db, const char *kind,
+                                      const char *queue,
                                       const std::string &cwd,
                                       const std::vector<std::string> &job);
-// Returns the oldest queued job, or nullopt if there is none or after
-// printing a database error.
-std::optional<QueuedJob> next_queued_job(sqlite3 *db);
+// Returns the oldest queued job in queue ("short" or "normal"), or nullopt if
+// there is none or after printing a database error.
+std::optional<QueuedJob> next_queued_job(sqlite3 *db, const char *queue);
 int set_job_state(sqlite3 *db, std::int64_t id, const char *state,
                   std::optional<std::uint8_t> exit_code = std::nullopt);
 // Marks the queued jobs in held running, since the worker has them. Every

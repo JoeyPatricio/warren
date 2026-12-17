@@ -22,7 +22,7 @@ enum class MessageType : std::uint8_t {
   Reply = 1,   // Reply, then a body that depends on the request
   Ping,        // empty
   Wake,        // empty. Ok body: u8, 1 if a worker was already registered
-  Submit,      // JobSpec. Ok body: u64 job ID
+  Submit,      // JobSpec, then u8 Queue. Ok body: u64 job ID
   ListScripts, // empty. Ok body: string list of names
   Hello,       // string token. Must be the first frame on a connection
   Register,    // u32 count, u64 job IDs the worker holds. Sent after Hello
@@ -48,6 +48,12 @@ enum class JobKind : std::uint8_t {
   Command = 1, // args: executable and its arguments
   Agent,       // args: one prompt
   Script,      // args: one saved script name
+};
+
+// The queue a submitted job waits in.
+enum class Queue : std::uint8_t {
+  Normal = 1,
+  Short,
 };
 
 struct Frame {

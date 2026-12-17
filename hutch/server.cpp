@@ -33,6 +33,8 @@ using Clock = std::chrono::steady_clock;
 constexpr size_t max_clients = 64;
 // How long a client may go without completing a frame.
 constexpr std::chrono::seconds client_timeout{5};
+// Short jobs dispatched for each normal job while both queues have jobs.
+constexpr int short_weight = 3;
 // A worker is idle between heartbeats, so its limit lets two go missing.
 constexpr std::chrono::seconds worker_timeout{heartbeat_interval * 3};
 // How long running jobs stay running after the worker was last heard from.
@@ -71,6 +73,8 @@ struct Server {
   bool worker_busy = false;
   std::optional<Assignment> assignment = std::nullopt;
   std::uint32_t next_request_id = 1; // for requests to the worker
+  // Short jobs taken in a row while normal jobs waited.
+  int short_streak = 0;
   // Cancelled jobs the worker still runs, sent JobCancel after the current
   // reply so a Register reply comes first.
   std::vector<std::int64_t> cancels_to_send{};
@@ -127,12 +131,28 @@ bool send_frame(int fd, MessageType type, std::uint32_t request_id,
   return false;
 }
 
-// Sends the oldest queued job to the worker if it is registered and idle.
+// While both queues have jobs, takes short_weight short jobs for each normal
+// one. A pick counts even if the worker answers Busy, which only happens just
+// after it registers.
+std::optional<QueuedJob> pick_next_job(Server &server) {
+  std::optional<QueuedJob> short_job = next_queued_job(server.db, "short");
+  std::optional<QueuedJob> normal_job = next_queued_job(server.db, "normal");
+  if (short_job && (!normal_job || server.short_streak < short_weight)) {
+    if (normal_job) {
+      ++server.short_streak;
+    }
+    return short_job;
+  }
+  server.short_streak = 0;
+  return normal_job;
+}
+
+// Sends the next queued job to the worker if it is registered and idle.
 void dispatch(Server &server) {
   if (server.worker < 0 || server.worker_busy || server.assignment) {
     return;
   }
-  while (std::optional<QueuedJob> job = next_queued_job(server.db)) {
+  while (std::optional<QueuedJob> job = pick_next_job(server)) {
     if (job->kind == "agent") {
       std::cerr << "Job " << job->id << " failed: agent jobs can't run yet\n";
       if (set_job_state(server.db, job->id, "failed") < 0) {
@@ -207,8 +227,8 @@ void cancel_replied(const Frame &frame, std::int64_t job_id) {
   Reply reply = read_reply(reader);
   if (!reader.done() ||
       (reply.code != ReplyCode::Ok && reply.code != ReplyCode::NotFound)) {
-    std::cerr << "Worker could not stop job " << job_id << ": "
-              << reply.message << "\n";
+    std::cerr << "Worker could not stop job " << job_id << ": " << reply.message
+              << "\n";
   }
 }
 
@@ -260,7 +280,8 @@ bool valid_hello(const Frame &frame, std::string_view token) {
 Writer handle_submit(const std::string &payload, Server &server) {
   Reader request(payload);
   JobSpec job = read_job(request);
-  if (!request.done()) {
+  auto queue = static_cast<Queue>(request.get_u8());
+  if (!request.done() || (queue != Queue::Normal && queue != Queue::Short)) {
     return respond(ReplyCode::BadRequest, "malformed job");
   }
   const char *kind = "command";
@@ -285,7 +306,8 @@ Writer handle_submit(const std::string &payload, Server &server) {
     kind = "agent";
   }
   std::optional<std::int64_t> id =
-      queue_job(server.db, kind, job.cwd, job.args);
+      queue_job(server.db, kind, queue == Queue::Short ? "short" : "normal",
+                job.cwd, job.args);
   if (!id) {
     return respond(ReplyCode::Failed, "could not queue job");
   }

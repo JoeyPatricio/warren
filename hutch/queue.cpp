@@ -25,6 +25,8 @@ int create_jobs_table(sqlite3 *db) {
       "ALTER TABLE jobs ADD COLUMN ExitCode INTEGER;",
       // Times the job was lost and requeued.
       "ALTER TABLE jobs ADD COLUMN Retries INTEGER NOT NULL DEFAULT 0;",
+      "ALTER TABLE jobs ADD COLUMN Queue TEXT NOT NULL DEFAULT 'normal' "
+      "CHECK (Queue IN ('short', 'normal'));",
   };
   sqlite3_stmt *handle = nullptr;
   int rc = sqlite3_prepare_v2(db, "PRAGMA user_version;", -1, &handle, nullptr);
@@ -58,7 +60,7 @@ int create_jobs_table(sqlite3 *db) {
 }
 
 std::optional<std::int64_t> queue_job(sqlite3 *db, const char *kind,
-                                      const std::string &cwd,
+                                      const char *queue, const std::string &cwd,
                                       const std::vector<std::string> &job) {
   std::string encoded;
   for (const std::string &arg : job) {
@@ -68,7 +70,7 @@ std::optional<std::int64_t> queue_job(sqlite3 *db, const char *kind,
   sqlite3_stmt *handle = nullptr;
   int rc = sqlite3_prepare_v2(
       db,
-      "INSERT INTO jobs (Kind, Job, Cwd, QueuedAt) VALUES (?, ?, ?, "
+      "INSERT INTO jobs (Kind, Job, Cwd, Queue, QueuedAt) VALUES (?, ?, ?, ?, "
       "CAST(strftime('%s', 'now') AS INTEGER));",
       -1, &handle, nullptr);
   std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> insert(
@@ -83,6 +85,9 @@ std::optional<std::int64_t> queue_job(sqlite3 *db, const char *kind,
   if (rc == SQLITE_OK && !cwd.empty()) {
     rc = sqlite3_bind_text(insert.get(), 3, cwd.data(), cwd.size(),
                            SQLITE_STATIC);
+  }
+  if (rc == SQLITE_OK) {
+    rc = sqlite3_bind_text(insert.get(), 4, queue, -1, SQLITE_STATIC);
   }
   if (rc == SQLITE_OK) {
     rc = sqlite3_step(insert.get());
@@ -108,14 +113,17 @@ std::vector<std::string> decode_args(sqlite3_stmt *row, int column) {
   return args;
 }
 
-std::optional<QueuedJob> next_queued_job(sqlite3 *db) {
+std::optional<QueuedJob> next_queued_job(sqlite3 *db, const char *queue) {
   sqlite3_stmt *handle = nullptr;
   int rc = sqlite3_prepare_v2(db,
                               "SELECT ID, Kind, Job, Cwd FROM jobs WHERE State "
-                              "= 'queued' ORDER BY ID LIMIT 1;",
+                              "= 'queued' AND Queue = ? ORDER BY ID LIMIT 1;",
                               -1, &handle, nullptr);
   std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> select(
       handle, sqlite3_finalize);
+  if (rc == SQLITE_OK) {
+    rc = sqlite3_bind_text(select.get(), 1, queue, -1, SQLITE_STATIC);
+  }
   if (rc == SQLITE_OK) {
     rc = sqlite3_step(select.get());
   }

@@ -26,10 +26,18 @@ int run_submit(const Context &context, const Args &args) {
   }
   size_t form = 0;
   std::string_view cwd;
-  if (args.size() >= 2 && args[0] == "--cwd" && !args[1].empty() &&
-      args[1][0] != '-') {
-    cwd = args[1];
-    form = 2;
+  Queue queue = Queue::Normal;
+  while (form < args.size()) {
+    if (args[form] == "--short") {
+      queue = Queue::Short;
+      ++form;
+    } else if (args[form] == "--cwd" && form + 1 < args.size() &&
+               !args[form + 1].empty() && args[form + 1][0] != '-') {
+      cwd = args[form + 1];
+      form += 2;
+    } else {
+      break;
+    }
   }
   size_t fields = args.size() - form;
   JobSpec job{JobKind::Script, std::string(cwd), {}};
@@ -42,15 +50,16 @@ int run_submit(const Context &context, const Args &args) {
   } else if (fields == 1 && !args[form].empty() && args[form][0] != '-') {
     job.kind = JobKind::Script;
   } else {
-    std::cerr << "Usage: thump submit [--cwd <dir>] <script>\n"
-                 "       thump submit [--cwd <dir>] -- <cmd> [args]\n"
-                 "       thump submit [--cwd <dir>] --ask <prompt>\n"
+    std::cerr << "Usage: thump submit [--short] [--cwd <dir>] <script>\n"
+                 "       thump submit [--short] [--cwd <dir>] -- <cmd> [args]\n"
+                 "       thump submit [--short] [--cwd <dir>] --ask <prompt>\n"
                  "       thump submit --list\n";
     return 2;
   }
   job.args.assign(args.begin() + form, args.end());
   Writer request;
   write_job(request, job);
+  request.put_u8(static_cast<std::uint8_t>(queue));
   std::optional<std::string> body = send_command(
       context.hutch_addr, context.token, MessageType::Submit, request.bytes);
   if (!body) {
