@@ -39,7 +39,8 @@ private:
   // Returns the request ID, or nullopt if send failed.
   std::optional<std::uint32_t> send_frame(MessageType type,
                                           std::string_view payload = {});
-  // The functions below return -1 when the connection is dead.
+  // The functions below return -1 when the connection is dead, or after the
+  // workstation suspended, to register again.
   int send_reply(std::uint32_t request_id, const Reply &reply);
   int report_finish(std::uint64_t job_id, std::uint8_t exit_code);
   int on_heartbeat_timer();
@@ -49,6 +50,7 @@ private:
   int handle_frame(const Frame &frame, WorkerState &state);
   int on_job_assign(const Frame &frame, WorkerState &state);
   int on_job_cancel(const Frame &frame, WorkerState &state);
+  int on_suspend(const Frame &frame, const WorkerState &state);
 
   int fd;
   std::string buffer; // unparsed bytes, kept across recv calls

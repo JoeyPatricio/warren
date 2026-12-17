@@ -1,0 +1,9 @@
+// Lets the worker suspend the workstation when Hutch finds it idle. Only the
+// plain suspend: logind still refuses while another user is logged in or an
+// inhibitor blocks it. install.sh replaces WORKER_USER.
+polkit.addRule(function (action, subject) {
+  if (action.id == "org.freedesktop.login1.suspend" &&
+      subject.user == "WORKER_USER") {
+    return polkit.Result.YES;
+  }
+});

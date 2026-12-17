@@ -35,7 +35,7 @@ printf 'build-llama\t./build.sh\t--cuda\n' > scripts
 sh deploy/install.sh hutch
 ```
 
-**Workstation.** Enable Wake-on-LAN in the BIOS and on the wired network card. `.env` holds the Pi's LAN address and the token. Jobs run as the user who installs the worker.
+**Workstation.** Enable Wake-on-LAN in the BIOS and on the wired network card. `.env` holds the Pi's LAN address and the token. Jobs run as the user who installs the worker. Hutch suspends the workstation after 20 minutes with no jobs, and the installer adds a polkit rule that lets that user suspend it.
 
 ```sh
 printf 'HUTCH_ADDR=192.168.1.2\nHUTCH_TOKEN=<token>\n' > .env

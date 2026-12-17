@@ -13,6 +13,8 @@
 #include <unistd.h>
 #include <utility>
 
+void suspend_and_wait();
+
 namespace {
 
 // The handshake sends one frame at a time, so a fixed ID will do.
@@ -280,6 +282,9 @@ int Connection::handle_frame(const Frame &frame, WorkerState &state) {
   if (frame.type == MessageType::JobCancel) {
     return on_job_cancel(frame, state);
   }
+  if (frame.type == MessageType::Suspend) {
+    return on_suspend(frame, state);
+  }
   if (frame.type != MessageType::Reply) {
     std::cerr << "Unexpected message type " << static_cast<int>(frame.type)
               << " from Hutch\n";
@@ -349,6 +354,29 @@ int Connection::on_job_cancel(const Frame &frame, WorkerState &state) {
   stop_job(*state.job);
   std::cout << "Stopping job " << job_id << "\n";
   return send_reply(frame.request_id, {ReplyCode::Ok, {}});
+}
+
+int Connection::on_suspend(const Frame &frame, const WorkerState &state) {
+  if (!frame.payload.empty()) {
+    return send_reply(frame.request_id,
+                      {ReplyCode::BadRequest, "malformed Suspend"});
+  }
+  if (state.job) {
+    return send_reply(frame.request_id,
+                      {ReplyCode::Busy,
+                       "running job " + std::to_string(state.job->id)});
+  }
+  if (!state.unreported.empty()) {
+    return send_reply(frame.request_id,
+                      {ReplyCode::Busy, "job results not acknowledged"});
+  }
+  if (send_reply(frame.request_id, {ReplyCode::Ok, {}}) < 0) {
+    return -1;
+  }
+  // Hutch sees the close now instead of 15 s after the workstation sleeps.
+  shutdown(fd, SHUT_RDWR);
+  suspend_and_wait();
+  return -1;
 }
 
 std::optional<Connection> connect_to_hutch(const char *hutch_addr,

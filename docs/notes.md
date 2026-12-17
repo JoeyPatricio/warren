@@ -6,7 +6,6 @@ In implementation order.
 
 - Failure tests: kill the worker mid-job, reboot the Pi mid-queue.
 - Config files for timeouts, retry limit and listen addresses.
-- Idle suspend after about 20 minutes with an empty queue.
 - `thump wake --hold`, `--timeout`, `--no-wait` and `thump sleep`.
 - Buffered replies in Hutch for large outputs.
 - `thump logs <id> [-f]`
@@ -23,6 +22,6 @@ In implementation order.
 3. Hutch assigns the next job to the idle worker with a lease.
 4. The worker runs the job. Heartbeats renew the lease.
 5. The job ends `done` or `failed`. A job whose lease expires is requeued, up to a retry limit.
-6. The worker suspends after about 20 minutes idle.
+6. After 20 minutes with no jobs, Hutch asks the worker to suspend the workstation.
 
 The wire format is in [protocol.md](protocol.md).

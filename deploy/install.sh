@@ -20,7 +20,10 @@ worker)
   sudo install -Dm644 deploy/warren-worker@.service \
     /etc/systemd/system/warren-worker@.service
   # Jobs run as the user who installs the worker.
-  unit="warren-worker@${SUDO_USER:-$(id -un)}"
+  user="${SUDO_USER:-$(id -un)}"
+  sed "s/WORKER_USER/$user/" deploy/50-warren-worker.rules |
+    sudo install -Dm644 /dev/stdin /etc/polkit-1/rules.d/50-warren-worker.rules
+  unit="warren-worker@$user"
   ;;
 *)
   echo "Usage: $0 hutch|worker" >&2

@@ -45,6 +45,8 @@ static_assert(lease_duration > worker_timeout,
 // How often Hutch sends wake packets again while jobs wait for a worker.
 // Covers a lost packet and one sent while the workstation was going down.
 constexpr std::chrono::seconds wake_retry{60};
+// How long the worker sits idle before Hutch asks it to suspend.
+constexpr std::chrono::minutes idle_timeout{20};
 
 struct Client {
   std::string buffer;
@@ -88,6 +90,10 @@ struct Server {
   std::optional<Clock::time_point> lease_deadline = std::nullopt;
   // When wake_for_jobs runs again, set while jobs wait for a worker.
   std::optional<Clock::time_point> next_wake = std::nullopt;
+  // When the worker last became idle, unset while it is not.
+  std::optional<Clock::time_point> idle_since = std::nullopt;
+  // Set from Suspend until the worker refuses or disconnects.
+  std::optional<std::uint32_t> suspend_request = std::nullopt;
 };
 
 int watch(int epoll, int fd) {
@@ -154,7 +160,8 @@ std::optional<QueuedJob> pick_next_job(Server &server) {
 
 // Sends the next queued job to the worker if it is registered and idle.
 void dispatch(Server &server) {
-  if (server.worker < 0 || server.worker_busy || server.assignment) {
+  if (server.worker < 0 || server.worker_busy || server.assignment ||
+      server.suspend_request) {
     return;
   }
   while (std::optional<QueuedJob> job = pick_next_job(server)) {
@@ -349,6 +356,38 @@ void send_cancel(Server &server, std::int64_t job_id) {
   }
 }
 
+// After dispatch, an idle worker means both queues are empty.
+void track_idle(Server &server) {
+  if (server.worker < 0 || server.worker_busy || server.assignment ||
+      server.suspend_request) {
+    server.idle_since.reset();
+  } else if (!server.idle_since) {
+    server.idle_since = Clock::now();
+  }
+}
+
+// A failed send needs no handling: the worker's connection closes.
+void send_suspend(Server &server) {
+  std::uint32_t request_id = server.next_request_id++;
+  if (send_frame(server.worker, MessageType::Suspend, request_id, Writer{})) {
+    std::cout << "Asked the worker to suspend\n";
+    server.suspend_request = request_id;
+  }
+}
+
+// The worker's reply to Suspend. After Ok the worker disconnects, and
+// close_client clears suspend_request.
+void suspend_replied(const Frame &frame, Server &server) {
+  Reader reader(frame.payload);
+  Reply reply = read_reply(reader);
+  if (reader.done() && reply.code == ReplyCode::Ok) {
+    std::cout << "Worker is suspending\n";
+    return;
+  }
+  std::cout << "Worker refused to suspend: " << reply.message << "\n";
+  server.suspend_request.reset();
+}
+
 void send_cancels(Server &server) {
   for (std::int64_t job_id : server.cancels_to_send) {
     send_cancel(server, job_id);
@@ -497,6 +536,8 @@ std::optional<Writer> handle_request(const Frame &frame, Server &server, int fd,
       if (cancel != server.cancel_requests.end()) {
         cancel_replied(frame, cancel->second);
         server.cancel_requests.erase(cancel);
+      } else if (frame.request_id == server.suspend_request) {
+        suspend_replied(frame, server);
       } else {
         assignment_replied(frame, server);
       }
@@ -508,6 +549,7 @@ std::optional<Writer> handle_request(const Frame &frame, Server &server, int fd,
     return handle_cancel(frame.payload, server);
   case MessageType::JobAssign:
   case MessageType::JobCancel:
+  case MessageType::Suspend:
     break;
   }
   std::cerr << "Unexpected message type " << static_cast<int>(frame.type)
@@ -554,6 +596,8 @@ int close_client(Server &server, int fd) {
     server.assignment.reset();
     server.cancels_to_send.clear();
     server.cancel_requests.clear();
+    server.idle_since.reset();
+    server.suspend_request.reset();
     wake_for_jobs(server);
   }
   close(fd);
@@ -614,6 +658,7 @@ int read_client(Server &server, int fd, Client &client) {
     // JobFinish.
     send_cancels(server);
     dispatch(server);
+    track_idle(server);
   }
 }
 
@@ -666,6 +711,12 @@ int on_timer(Server &server) {
   // wake_for_jobs may have set it again.
   if (server.next_wake) {
     next = std::min(next, *server.next_wake);
+  }
+  if (server.idle_since && *server.idle_since + idle_timeout <= now) {
+    server.idle_since.reset();
+    send_suspend(server);
+  } else if (server.idle_since) {
+    next = std::min(next, *server.idle_since + idle_timeout);
   }
   return next == Clock::time_point::max() ? 0
                                           : arm_timer(server.timer, next - now);

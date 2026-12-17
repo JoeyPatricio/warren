@@ -37,10 +37,13 @@ The first frame on a connection must be Hello. Any other first frame, or a wrong
 | Status | 11 | u64 job ID, or 0 for the 20 most recent jobs | u32 count, then that many job statuses |
 | Cancel | 12 | u64 job ID | empty |
 | JobCancel | 13 | u64 job ID. Hutch to worker | empty |
+| Suspend | 14 | empty. Hutch to worker | empty |
 
 If no worker is registered, Hutch sends magic packets and holds the reply to Wake until a worker registers. After 120 s it replies Failed instead.
 
 After queuing a job, Hutch sends magic packets if no worker is registered. It does the same when a lost job is requeued, and 60 s after it starts if jobs are queued. While jobs are queued and no worker is registered, it sends them again every 60 s, and also when the worker disconnects.
+
+Once the worker has had no job and both queues have been empty for 20 minutes, Hutch sends Suspend and assigns no jobs until the worker answers. The worker replies Busy if it is running a job or has a JobFinish Hutch has not acknowledged. Hutch then waits another 20 minutes. Otherwise the worker replies Ok, closes the connection and suspends the workstation. It registers again after it resumes.
 
 Register lists the job the worker is running and the finished jobs whose JobFinish Hutch has not acknowledged. Hutch marks a listed job `running` again if it had requeued it, and treats every other `running` job as lost.
 

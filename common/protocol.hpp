@@ -32,6 +32,7 @@ enum class MessageType : std::uint8_t {
   Status,      // u64 job ID, 0 for recent jobs. Ok body: u32 count, statuses
   Cancel,      // u64 job ID. Ok body: empty
   JobCancel,   // u64 job ID. Sent by Hutch to the worker
+  Suspend,     // empty. Sent by Hutch to the worker
 };
 
 enum class ReplyCode : std::uint8_t {
