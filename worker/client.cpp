@@ -358,7 +358,9 @@ int Connection::on_job_cancel(const Frame &frame, WorkerState &state) {
 }
 
 int Connection::on_suspend(const Frame &frame, const WorkerState &state) {
-  if (!frame.payload.empty()) {
+  Reader request(frame.payload);
+  bool skip_desk_check = request.get_u8() != 0;
+  if (!request.done()) {
     return send_reply(frame.request_id,
                       {ReplyCode::BadRequest, "malformed Suspend"});
   }
@@ -371,7 +373,8 @@ int Connection::on_suspend(const Frame &frame, const WorkerState &state) {
     return send_reply(frame.request_id,
                       {ReplyCode::Busy, "job results not acknowledged"});
   }
-  if (std::optional<std::string> in_use = workstation_in_use()) {
+  if (std::optional<std::string> in_use =
+          skip_desk_check ? std::nullopt : workstation_in_use()) {
     return send_reply(frame.request_id, {ReplyCode::Busy, *in_use});
   }
   if (send_reply(frame.request_id, {ReplyCode::Ok, {}}) < 0) {

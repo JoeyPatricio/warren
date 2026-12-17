@@ -37,6 +37,7 @@ bool known_type(std::uint8_t value) {
   case MessageType::Cancel:
   case MessageType::JobCancel:
   case MessageType::Suspend:
+  case MessageType::Sleep:
     return true;
   }
   return false;

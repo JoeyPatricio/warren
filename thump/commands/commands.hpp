@@ -12,6 +12,7 @@ using Args = std::vector<std::string_view>;
 
 // Handlers return 2 for usage errors and 1 for runtime failures.
 int run_wake(const Context &context, const Args &args);
+int run_sleep(const Context &context, const Args &args);
 int run_submit(const Context &context, const Args &args);
 int run_ping(const Context &context, const Args &args);
 int run_status(const Context &context, const Args &args);

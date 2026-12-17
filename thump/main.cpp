@@ -12,6 +12,7 @@ struct Command {
 
 const Command commands[] = {
     {"wake", "Wake the workstation", run_wake},
+    {"sleep", "Release any hold and suspend the workstation", run_sleep},
     {"submit", "Submit a job to be run", run_submit},
     {"ping", "Check that Hutch is reachable", run_ping},
     {"status", "Show recent jobs, or one job", run_status},

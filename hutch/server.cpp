@@ -58,6 +58,13 @@ struct Client {
   std::optional<std::uint32_t> wake_request = std::nullopt;
 };
 
+// A Sleep whose reply waits for the worker's answer to Suspend.
+struct SleepRequest {
+  int fd;
+  std::uint32_t request_id;
+  bool released_hold;
+};
+
 // A JobAssign the worker has not answered yet.
 struct Assignment {
   std::uint32_t request_id;
@@ -98,6 +105,7 @@ struct Server {
   // Unix time thump wake --hold set the hold. A held worker is never idle.
   // Kept in memory only, so a Hutch restart drops the hold.
   std::optional<std::uint64_t> held_since = std::nullopt;
+  std::optional<SleepRequest> sleep_request = std::nullopt;
 };
 
 int watch(int epoll, int fd) {
@@ -370,13 +378,62 @@ void track_idle(Server &server) {
   }
 }
 
-// A failed send needs no handling: the worker's connection closes.
-void send_suspend(Server &server) {
+// Returns false if the send failed. The worker's connection then closes.
+bool send_suspend(Server &server, bool skip_desk_check) {
+  Writer request;
+  request.put_u8(skip_desk_check ? 1 : 0);
   std::uint32_t request_id = server.next_request_id++;
-  if (send_frame(server.worker, MessageType::Suspend, request_id, Writer{})) {
-    std::cout << "Asked the worker to suspend\n";
-    server.suspend_request = request_id;
+  if (!send_frame(server.worker, MessageType::Suspend, request_id, request)) {
+    return false;
   }
+  std::cout << "Asked the worker to suspend\n";
+  server.suspend_request = request_id;
+  return true;
+}
+
+// Answers a waiting Sleep, if there is one.
+void answer_sleep(Server &server, ReplyCode code, const std::string &message) {
+  if (!server.sleep_request) {
+    return;
+  }
+  SleepRequest sleep = *server.sleep_request;
+  server.sleep_request.reset();
+  Writer reply = respond(
+      code, message + (code != ReplyCode::Ok && sleep.released_hold
+                           ? ", hold released"
+                           : ""));
+  if (code == ReplyCode::Ok) {
+    reply.put_u8(0);
+  }
+  // A failed send needs no handling: thump's connection closes.
+  send_frame(sleep.fd, MessageType::Reply, sleep.request_id, reply);
+}
+
+// Always releases the hold. Returns nullopt while the worker decides.
+std::optional<Writer> handle_sleep(const Frame &frame, Server &server, int fd) {
+  if (!frame.payload.empty()) {
+    return respond(ReplyCode::BadRequest, "malformed Sleep");
+  }
+  bool released_hold = server.held_since.has_value();
+  server.held_since.reset();
+  std::string released = released_hold ? ", hold released" : "";
+  if (server.worker < 0) {
+    Writer reply = respond(ReplyCode::Ok);
+    reply.put_u8(1);
+    return reply;
+  }
+  // After dispatch, jobs are queued only while one runs.
+  if (server.worker_busy || server.assignment) {
+    return respond(ReplyCode::Busy, "a job is running" + released);
+  }
+  if (server.suspend_request) {
+    return respond(ReplyCode::Busy, "a suspend is already in progress");
+  }
+  if (!send_suspend(server, true)) {
+    return respond(ReplyCode::Failed, "could not reach the worker");
+  }
+  server.sleep_request = SleepRequest{fd, frame.request_id, released_hold};
+  return std::nullopt;
 }
 
 // The worker's reply to Suspend. After Ok the worker disconnects, and
@@ -386,10 +443,12 @@ void suspend_replied(const Frame &frame, Server &server) {
   Reply reply = read_reply(reader);
   if (reader.done() && reply.code == ReplyCode::Ok) {
     std::cout << "Worker is suspending\n";
+    answer_sleep(server, ReplyCode::Ok, {});
     return;
   }
   std::cout << "Worker refused to suspend: " << reply.message << "\n";
   server.suspend_request.reset();
+  answer_sleep(server, ReplyCode::Busy, reply.message);
 }
 
 void send_cancels(Server &server) {
@@ -562,6 +621,9 @@ std::optional<Writer> handle_request(const Frame &frame, Server &server, int fd,
   case MessageType::Cancel:
     std::cout << "Cancel requested\n";
     return handle_cancel(frame.payload, server);
+  case MessageType::Sleep:
+    std::cout << "Sleep requested\n";
+    return handle_sleep(frame, server, fd);
   case MessageType::JobAssign:
   case MessageType::JobCancel:
   case MessageType::Suspend:
@@ -613,7 +675,11 @@ int close_client(Server &server, int fd) {
     server.cancel_requests.clear();
     server.idle_since.reset();
     server.suspend_request.reset();
+    answer_sleep(server, ReplyCode::Failed,
+                 "the worker disconnected before answering");
     wake_for_jobs(server);
+  } else if (server.sleep_request && server.sleep_request->fd == fd) {
+    server.sleep_request.reset();
   }
   close(fd);
   server.clients.erase(fd);
@@ -729,7 +795,7 @@ int on_timer(Server &server) {
   }
   if (server.idle_since && *server.idle_since + idle_timeout <= now) {
     server.idle_since.reset();
-    send_suspend(server);
+    send_suspend(server, false);
   } else if (server.idle_since) {
     next = std::min(next, *server.idle_since + idle_timeout);
   }
