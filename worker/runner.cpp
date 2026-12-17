@@ -4,7 +4,10 @@
 #include <cstdio>
 #include <fcntl.h>
 #include <string>
+// glibc 2.44's header lacks __BEGIN_DECLS, so C++ would mangle pidfd_open.
+extern "C" {
 #include <sys/pidfd.h>
+}
 #include <sys/wait.h>
 #include <unistd.h>
 #include <vector>
