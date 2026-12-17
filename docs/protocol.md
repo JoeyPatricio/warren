@@ -40,6 +40,8 @@ The first frame on a connection must be Hello. Any other first frame, or a wrong
 
 If no worker is registered, Hutch sends magic packets and holds the reply to Wake until a worker registers. After 120 s it replies Failed instead.
 
+After queuing a job, Hutch sends magic packets if no worker is registered. It does the same when a lost job is requeued, and 60 s after it starts if jobs are queued. It does not retry if the workstation stays down.
+
 Register lists the job the worker is running and the finished jobs whose JobFinish Hutch has not acknowledged. Hutch marks a listed job `running` again if it had requeued it, and treats every other `running` job as lost.
 
 Every frame from the worker renews its lease on the running jobs. If Hutch hears nothing from the worker for 60 s, or since it started, every `running` job is lost. Hutch requeues a lost job up to 2 times and fails it the third time.

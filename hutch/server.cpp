@@ -180,6 +180,20 @@ void dispatch(Server &server) {
   }
 }
 
+// Wakes the workstation if jobs are queued and no worker is registered.
+void wake_for_jobs(Server &server) {
+  if (server.worker >= 0) {
+    return;
+  }
+  if (!next_queued_job(server.db, "short") &&
+      !next_queued_job(server.db, "normal")) {
+    return;
+  }
+  if (send_wol(server.wol_addr) < 0) {
+    std::cerr << "Could not wake the worker for queued jobs\n";
+  }
+}
+
 // Returns nullopt if there is no such job, or after printing a database error.
 std::optional<std::string> job_state(sqlite3 *db, std::int64_t id) {
   std::optional<std::vector<JobStatus>> jobs = read_jobs(db, id);
@@ -311,6 +325,7 @@ Writer handle_submit(const std::string &payload, Server &server) {
   if (!id) {
     return respond(ReplyCode::Failed, "could not queue job");
   }
+  wake_for_jobs(server);
   Writer reply = respond(ReplyCode::Ok);
   reply.put_u64(*id);
   return reply;
@@ -633,6 +648,7 @@ int on_timer(Server &server) {
     server.lease_deadline.reset();
     // Any database error is printed, and the jobs wait for the next Register.
     reconcile_jobs(server.db, {});
+    wake_for_jobs(server);
   } else if (server.lease_deadline) {
     next = std::min(next, *server.lease_deadline);
   }

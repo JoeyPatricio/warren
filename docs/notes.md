@@ -6,7 +6,6 @@ In implementation order.
 
 - Failure tests: kill the worker mid-job, reboot the Pi mid-queue.
 - Config files for timeouts, retry limit and listen addresses.
-- Auto wake when a job is queued and no worker is connected.
 - Idle suspend after about 20 minutes with an empty queue.
 - `thump wake --hold`, `--timeout`, `--no-wait` and `thump sleep`.
 - Buffered replies in Hutch for large outputs.
