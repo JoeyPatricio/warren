@@ -71,6 +71,11 @@ struct Server {
   bool worker_busy = false;
   std::optional<Assignment> assignment = std::nullopt;
   std::uint32_t next_request_id = 1; // for requests to the worker
+  // Cancelled jobs the worker still runs, sent JobCancel after the current
+  // reply so a Register reply comes first.
+  std::vector<std::int64_t> cancels_to_send{};
+  // JobCancel request IDs awaiting a reply, mapped to their job IDs.
+  std::map<std::uint32_t, std::int64_t> cancel_requests{};
   // When the running jobs are lost unless the worker is heard from. Every
   // running job is the worker's once it registers, so one lease covers them.
   std::optional<Clock::time_point> lease_deadline = std::nullopt;
@@ -155,6 +160,15 @@ void dispatch(Server &server) {
   }
 }
 
+// Returns nullopt if there is no such job, or after printing a database error.
+std::optional<std::string> job_state(sqlite3 *db, std::int64_t id) {
+  std::optional<std::vector<JobStatus>> jobs = read_jobs(db, id);
+  if (!jobs || jobs->empty()) {
+    return std::nullopt;
+  }
+  return jobs->front().state;
+}
+
 // The worker's reply to JobAssign.
 void assignment_replied(const Frame &frame, Server &server) {
   if (!server.assignment || frame.request_id != server.assignment->request_id) {
@@ -164,13 +178,15 @@ void assignment_replied(const Frame &frame, Server &server) {
   }
   std::int64_t job_id = server.assignment->job_id;
   server.assignment.reset();
+  // A job cancelled while this reply was in flight stays cancelled.
+  bool cancelled = job_state(server.db, job_id) == "cancelled";
   Reader reader(frame.payload);
   Reply reply = read_reply(reader);
   if (reader.done() &&
       (reply.code == ReplyCode::Ok || reply.code == ReplyCode::Busy)) {
     // A JobFinish for an older job may have cleared it in the meantime.
     server.worker_busy = true;
-    if (reply.code == ReplyCode::Busy) {
+    if (reply.code == ReplyCode::Busy && !cancelled) {
       std::cout << "Worker is busy, requeued job " << job_id << "\n";
       set_job_state(server.db, job_id, "queued");
     }
@@ -178,8 +194,22 @@ void assignment_replied(const Frame &frame, Server &server) {
   }
   std::cerr << "Worker could not start job " << job_id << ": " << reply.message
             << "\n";
-  set_job_state(server.db, job_id, "failed");
+  if (!cancelled) {
+    set_job_state(server.db, job_id, "failed");
+  }
   server.worker_busy = false;
+}
+
+// The worker's reply to JobCancel. NotFound means the job had already exited,
+// and its JobFinish follows or came first.
+void cancel_replied(const Frame &frame, std::int64_t job_id) {
+  Reader reader(frame.payload);
+  Reply reply = read_reply(reader);
+  if (!reader.done() ||
+      (reply.code != ReplyCode::Ok && reply.code != ReplyCode::NotFound)) {
+    std::cerr << "Worker could not stop job " << job_id << ": "
+              << reply.message << "\n";
+  }
 }
 
 Writer finish_job(const std::string &payload, Server &server, int fd) {
@@ -194,8 +224,12 @@ Writer finish_job(const std::string &payload, Server &server, int fd) {
   }
   std::cout << "Job " << job_id << " exited with code "
             << static_cast<int>(exit_code) << "\n";
-  if (set_job_state(server.db, job_id, exit_code == 0 ? "done" : "failed",
-                    exit_code) < 0) {
+  // A cancelled job stays cancelled and only gains its exit code.
+  const char *state = exit_code == 0 ? "done" : "failed";
+  if (job_state(server.db, job_id) == "cancelled") {
+    state = "cancelled";
+  }
+  if (set_job_state(server.db, job_id, state, exit_code) < 0) {
     return respond(ReplyCode::Failed, "could not record the job's state");
   }
   server.worker_busy = false;
@@ -260,6 +294,54 @@ Writer handle_submit(const std::string &payload, Server &server) {
   return reply;
 }
 
+// A failed send needs no handling: the worker's connection closes, and its
+// next Register lists the job again.
+void send_cancel(Server &server, std::int64_t job_id) {
+  Writer request;
+  request.put_u64(job_id);
+  std::uint32_t request_id = server.next_request_id++;
+  if (send_frame(server.worker, MessageType::JobCancel, request_id, request)) {
+    std::cout << "Asked the worker to stop job " << job_id << "\n";
+    server.cancel_requests[request_id] = job_id;
+  }
+}
+
+void send_cancels(Server &server) {
+  for (std::int64_t job_id : server.cancels_to_send) {
+    send_cancel(server, job_id);
+  }
+  server.cancels_to_send.clear();
+}
+
+Writer handle_cancel(const std::string &payload, Server &server) {
+  Reader request(payload);
+  std::uint64_t id = request.get_u64();
+  if (!request.done() || id == 0) {
+    return respond(ReplyCode::BadRequest, "malformed Cancel");
+  }
+  std::optional<std::vector<JobStatus>> jobs = read_jobs(server.db, id);
+  if (!jobs) {
+    return respond(ReplyCode::Failed, "could not read the job");
+  }
+  if (jobs->empty()) {
+    return respond(ReplyCode::NotFound, "no job " + std::to_string(id));
+  }
+  const std::string &state = jobs->front().state;
+  if (state != "queued" && state != "running") {
+    return respond(ReplyCode::BadRequest,
+                   "job " + std::to_string(id) + " already " + state);
+  }
+  if (set_job_state(server.db, id, "cancelled") < 0) {
+    return respond(ReplyCode::Failed, "could not cancel the job");
+  }
+  std::cout << "Cancelled job " << id << "\n";
+  // Without a worker, its next Register lists the job if it still runs it.
+  if (state == "running" && server.worker >= 0) {
+    server.cancels_to_send.push_back(id);
+  }
+  return respond(ReplyCode::Ok);
+}
+
 Writer handle_status(const std::string &payload, Server &server) {
   Reader request(payload);
   std::uint64_t id = request.get_u64();
@@ -301,6 +383,12 @@ Writer register_worker(const std::string &payload, Server &server, int fd,
   // Any other running job was lost when Hutch or the worker restarted.
   if (reconcile_jobs(server.db, held) < 0) {
     return respond(ReplyCode::Failed, "could not reconcile jobs");
+  }
+  // Jobs cancelled while the worker was away.
+  for (std::uint64_t id : held) {
+    if (job_state(server.db, id) == "cancelled") {
+      server.cancels_to_send.push_back(id);
+    }
   }
   std::cout << "Worker registered\n";
   server.worker = fd;
@@ -362,11 +450,21 @@ std::optional<Writer> handle_request(const Frame &frame, Server &server, int fd,
     return handle_status(frame.payload, server);
   case MessageType::Reply:
     if (fd == server.worker) {
-      assignment_replied(frame, server);
+      auto cancel = server.cancel_requests.find(frame.request_id);
+      if (cancel != server.cancel_requests.end()) {
+        cancel_replied(frame, cancel->second);
+        server.cancel_requests.erase(cancel);
+      } else {
+        assignment_replied(frame, server);
+      }
       return std::nullopt;
     }
     break;
+  case MessageType::Cancel:
+    std::cout << "Cancel requested\n";
+    return handle_cancel(frame.payload, server);
   case MessageType::JobAssign:
+  case MessageType::JobCancel:
     break;
   }
   std::cerr << "Unexpected message type " << static_cast<int>(frame.type)
@@ -411,6 +509,8 @@ int close_client(Server &server, int fd) {
     // which it still has, or its lease expires.
     server.worker_busy = false;
     server.assignment.reset();
+    server.cancels_to_send.clear();
+    server.cancel_requests.clear();
   }
   close(fd);
   server.clients.erase(fd);
@@ -466,7 +566,9 @@ int read_client(Server &server, int fd, Client &client) {
       server.lease_deadline = Clock::now() + lease_duration;
     }
     // After the reply, so the worker reads its Register reply before any
-    // JobAssign. Trying on every frame also covers Submit and JobFinish.
+    // JobCancel or JobAssign. Trying on every frame also covers Submit and
+    // JobFinish.
+    send_cancels(server);
     dispatch(server);
   }
 }

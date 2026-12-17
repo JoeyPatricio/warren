@@ -277,6 +277,9 @@ int Connection::handle_frame(const Frame &frame, WorkerState &state) {
   if (frame.type == MessageType::JobAssign) {
     return on_job_assign(frame, state);
   }
+  if (frame.type == MessageType::JobCancel) {
+    return on_job_cancel(frame, state);
+  }
   if (frame.type != MessageType::Reply) {
     std::cerr << "Unexpected message type " << static_cast<int>(frame.type)
               << " from Hutch\n";
@@ -327,6 +330,24 @@ int Connection::on_job_assign(const Frame &frame, WorkerState &state) {
                       {ReplyCode::Failed, "could not start job"});
   }
   std::cout << "Started job " << job_id << "\n";
+  return send_reply(frame.request_id, {ReplyCode::Ok, {}});
+}
+
+int Connection::on_job_cancel(const Frame &frame, WorkerState &state) {
+  Reader request(frame.payload);
+  std::uint64_t job_id = request.get_u64();
+  if (!request.done()) {
+    return send_reply(frame.request_id,
+                      {ReplyCode::BadRequest, "malformed JobCancel"});
+  }
+  if (!state.job || state.job->id != job_id) {
+    return send_reply(frame.request_id,
+                      {ReplyCode::NotFound,
+                       "not running job " + std::to_string(job_id)});
+  }
+  // The job's exit is reported by JobFinish like any other.
+  stop_job(*state.job);
+  std::cout << "Stopping job " << job_id << "\n";
   return send_reply(frame.request_id, {ReplyCode::Ok, {}});
 }
 

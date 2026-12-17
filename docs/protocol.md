@@ -35,6 +35,8 @@ The first frame on a connection must be Hello. Any other first frame, or a wrong
 | JobAssign | 9 | u64 job ID, then a job. Hutch to worker | empty |
 | JobFinish | 10 | u64 job ID, u8 exit code. Worker to Hutch | empty |
 | Status | 11 | u64 job ID, or 0 for the 20 most recent jobs | u32 count, then that many job statuses |
+| Cancel | 12 | u64 job ID | empty |
+| JobCancel | 13 | u64 job ID. Hutch to worker | empty |
 
 If no worker is registered, Hutch sends magic packets and holds the reply to Wake until a worker registers. After 120 s it replies Failed instead.
 
@@ -43,6 +45,8 @@ Register lists the job the worker is running and the finished jobs whose JobFini
 Every frame from the worker renews its lease on the running jobs. If Hutch hears nothing from the worker for 60 s, or since it started, every `running` job is lost. Hutch requeues a lost job up to 2 times and fails it the third time.
 
 Hutch and the worker both send requests on the worker's connection. Each side numbers its own requests and matches Replies to them.
+
+Cancel marks a queued job `cancelled`. For a running job Hutch also sends JobCancel, and the worker sends SIGTERM to the job's process group. The job stays `cancelled`, and its JobFinish still records the exit code. Cancel replies NotFound if there is no such job and BadRequest if the job already finished. The worker replies NotFound to JobCancel if it is not running that job.
 
 The worker runs one job at a time and answers JobAssign with Busy while it runs one. Hutch then requeues the job and waits for JobFinish. The exit code of a job killed by a signal is 128 plus the signal number. A job that could not chdir or exec exits with 127.
 

@@ -15,3 +15,4 @@ int run_wake(const Context &context, const Args &args);
 int run_submit(const Context &context, const Args &args);
 int run_ping(const Context &context, const Args &args);
 int run_status(const Context &context, const Args &args);
+int run_cancel(const Context &context, const Args &args);

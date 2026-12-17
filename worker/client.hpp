@@ -48,6 +48,7 @@ private:
   int handle_buffered(WorkerState &state);
   int handle_frame(const Frame &frame, WorkerState &state);
   int on_job_assign(const Frame &frame, WorkerState &state);
+  int on_job_cancel(const Frame &frame, WorkerState &state);
 
   int fd;
   std::string buffer; // unparsed bytes, kept across recv calls

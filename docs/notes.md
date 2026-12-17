@@ -4,7 +4,6 @@
 
 In implementation order.
 
-- `thump cancel <id>`
 - Short and normal queues, weighted 3:1.
 - Failure tests: kill the worker mid-job, reboot the Pi mid-queue.
 - Config files for timeouts, retry limit and listen addresses.

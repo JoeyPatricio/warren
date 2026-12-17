@@ -23,7 +23,9 @@ std::optional<RunningJob> start_job(std::uint64_t id, const JobSpec &job) {
     std::perror("fork");
     return std::nullopt;
   }
+  // Both sides set the group, so stop_job works whichever runs first.
   if (pid == 0) {
+    setpgid(0, 0);
     // The job's output goes to the worker's journal until it is streamed.
     int null = open("/dev/null", O_RDONLY);
     if (null < 0 || dup2(null, STDIN_FILENO) < 0) {
@@ -38,6 +40,7 @@ std::optional<RunningJob> start_job(std::uint64_t id, const JobSpec &job) {
     std::perror(argv[0]);
     _exit(cannot_run);
   }
+  setpgid(pid, pid);
   // Nothing else reaps the child, so its pid can't be reused before this.
   int pidfd = pidfd_open(pid, 0);
   if (pidfd < 0) {
@@ -46,7 +49,14 @@ std::optional<RunningJob> start_job(std::uint64_t id, const JobSpec &job) {
     waitpid(pid, nullptr, 0);
     return std::nullopt;
   }
-  return RunningJob{id, pidfd};
+  return RunningJob{id, pid, pidfd};
+}
+
+void stop_job(const RunningJob &job) {
+  // The job is not reaped yet, so its group ID still belongs to it.
+  if (kill(-job.pid, SIGTERM) < 0) {
+    std::perror("kill");
+  }
 }
 
 std::uint8_t reap_job(const RunningJob &job) {
