@@ -14,6 +14,7 @@
 #include <utility>
 
 void suspend_and_wait();
+std::optional<std::string> workstation_in_use();
 
 namespace {
 
@@ -369,6 +370,9 @@ int Connection::on_suspend(const Frame &frame, const WorkerState &state) {
   if (!state.unreported.empty()) {
     return send_reply(frame.request_id,
                       {ReplyCode::Busy, "job results not acknowledged"});
+  }
+  if (std::optional<std::string> in_use = workstation_in_use()) {
+    return send_reply(frame.request_id, {ReplyCode::Busy, *in_use});
   }
   if (send_reply(frame.request_id, {ReplyCode::Ok, {}}) < 0) {
     return -1;
