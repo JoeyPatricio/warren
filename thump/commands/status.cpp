@@ -98,6 +98,7 @@ int run_status(const Context &context, const Args &args) {
     return 1;
   }
   Reader reply(*body);
+  bool awake = reply.get_u8() != 0;
   std::uint32_t count = reply.get_u32();
   std::vector<JobStatus> jobs;
   // Every status takes more than a byte, so a corrupt count stops early and
@@ -110,6 +111,7 @@ int run_status(const Context &context, const Args &args) {
     return 1;
   }
   if (id == 0) {
+    std::cout << "Workstation: " << (awake ? "awake" : "asleep") << "\n\n";
     print_list(jobs);
   } else {
     print_job(jobs[0]);

@@ -438,6 +438,7 @@ Writer handle_status(const std::string &payload, Server &server) {
     return respond(ReplyCode::NotFound, "no job " + std::to_string(id));
   }
   Writer reply = respond(ReplyCode::Ok);
+  reply.put_u8(server.worker >= 0 ? 1 : 0);
   reply.put_u32(jobs->size());
   for (const JobStatus &job : *jobs) {
     write_job_status(reply, job);

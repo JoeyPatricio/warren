@@ -34,7 +34,7 @@ The first frame on a connection must be Hello. Any other first frame, or a wrong
 | Heartbeat | 8 | empty | empty |
 | JobAssign | 9 | u64 job ID, then a job. Hutch to worker | empty |
 | JobFinish | 10 | u64 job ID, u8 exit code. Worker to Hutch | empty |
-| Status | 11 | u64 job ID, or 0 for the 20 most recent jobs | u32 count, then that many job statuses |
+| Status | 11 | u64 job ID, or 0 for the 20 most recent jobs | u8, 1 if a worker is registered, then u32 count, then that many job statuses |
 | Cancel | 12 | u64 job ID | empty |
 | JobCancel | 13 | u64 job ID. Hutch to worker | empty |
 | Suspend | 14 | empty. Hutch to worker | empty |
