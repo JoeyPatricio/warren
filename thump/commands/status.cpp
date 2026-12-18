@@ -107,7 +107,7 @@ int run_status(const Context &context, const Args &args) {
   for (std::uint32_t i = 0; i < count && i < body->size(); ++i) {
     jobs.push_back(read_job_status(reply));
   }
-  if (!reply.done() || (id != 0 && jobs.size() != 1)) {
+  if (!reply.ok() || (id != 0 && jobs.size() != 1)) {
     std::cerr << "Hutch sent an invalid reply\n";
     return 1;
   }

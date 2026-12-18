@@ -132,6 +132,10 @@ status=$(printf %016x "$id")
 check "a reader that starts late" "$(python3 client.py 11 "$status" 2 | cut -c 1-3)" "0 9"
 check "a reader slower than the timeout" "$(python3 client.py 11 "$status" 0 100000 | cut -c 1-3)" "0 9"
 
+# Messages from a newer release
+check "an unknown message type gets an answer" "$(python3 client.py 200 '' | cut -c 1)" "1"
+check "an unknown request field is refused" "$(python3 client.py 11 "${status}ff" | cut -c 1)" "1"
+
 # Hutch failures
 slow='i=0; while [ $i -lt 200 ]; do seq $((i * 200)) $((i * 200 + 199)); sleep 0.02; i=$((i + 1)); done'
 id=$(thump submit -- sh -c "$slow")

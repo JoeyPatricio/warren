@@ -17,7 +17,8 @@ constexpr std::chrono::seconds heartbeat_interval{5};
 // waits longer than Hutch does.
 constexpr std::chrono::seconds wake_timeout{120};
 
-// These values go on the wire: append new ones, never renumber.
+// These values go on the wire: append new ones, never renumber. A frame from a
+// newer release can hold a value not listed here.
 enum class MessageType : std::uint8_t {
   Reply = 1,   // Reply, then a body that depends on the request
   Ping,        // empty
@@ -88,8 +89,8 @@ struct Writer {
   void put_strings(const std::vector<std::string> &values);
 };
 
-// After a failed read, later reads return empty values. Check done() once
-// after reading the whole payload.
+// After a failed read, later reads return empty values. After reading the whole
+// payload, check done() for a request and ok() for a reply.
 class Reader {
 public:
   explicit Reader(std::string_view payload) : rest(payload) {}
@@ -102,7 +103,10 @@ public:
   // Takes every unread byte.
   std::string get_rest();
   void fail() { failed = true; }
-  // True if every read succeeded and nothing is left over.
+  // True if every read succeeded.
+  bool ok() const { return !failed; }
+  // True if every read succeeded and nothing is left over. Refusing extra
+  // fields in a request tells a newer sender that they had no effect.
   bool done() const { return !failed && rest.empty(); }
 
 private:
@@ -118,6 +122,7 @@ struct Reply {
 };
 
 void write_reply(Writer &writer, const Reply &reply);
+// Reads a code this release doesn't know as Failed.
 Reply read_reply(Reader &reader);
 
 struct JobSpec {

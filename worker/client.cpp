@@ -360,9 +360,11 @@ int Connection::handle_frame(const Frame &frame, WorkerState &state) {
     return on_suspend(frame, state);
   }
   if (frame.type != MessageType::Reply) {
-    std::cerr << "Unexpected message type " << static_cast<int>(frame.type)
-              << " from Hutch\n";
-    return -1;
+    std::string type = std::to_string(static_cast<int>(frame.type));
+    std::cerr << "Unexpected message type " << type << " from Hutch\n";
+    return send_reply(frame.request_id,
+                      {ReplyCode::BadRequest,
+                       "this worker does not support message type " + type});
   }
   auto finish = pending_finishes.find(frame.request_id);
   bool output = pending_outputs.erase(frame.request_id) != 0;
@@ -374,7 +376,7 @@ int Connection::handle_frame(const Frame &frame, WorkerState &state) {
   }
   Reader reader(frame.payload);
   Reply reply = read_reply(reader);
-  if (!reader.done()) {
+  if (!reader.ok()) {
     std::cerr << "Hutch sent an invalid reply\n";
     return -1;
   }

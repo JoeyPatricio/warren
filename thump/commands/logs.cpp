@@ -47,7 +47,7 @@ int run_logs(const Context &context, const Args &args) {
     std::uint64_t start = reply.get_u64();
     bool complete = reply.get_u8() != 0;
     std::string bytes = reply.get_string();
-    if (!reply.done()) {
+    if (!reply.ok()) {
       std::cerr << "Hutch sent an invalid reply\n";
       return 1;
     }

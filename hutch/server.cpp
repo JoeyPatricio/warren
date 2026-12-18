@@ -290,7 +290,7 @@ void assignment_replied(const Frame &frame, Server &server) {
   bool cancelled = job_state(server.db, job_id) == "cancelled";
   Reader reader(frame.payload);
   Reply reply = read_reply(reader);
-  if (reader.done() &&
+  if (reader.ok() &&
       (reply.code == ReplyCode::Ok || reply.code == ReplyCode::Busy)) {
     // A JobFinish for an older job may have cleared it in the meantime.
     server.worker_busy = true;
@@ -313,7 +313,7 @@ void assignment_replied(const Frame &frame, Server &server) {
 void cancel_replied(const Frame &frame, std::int64_t job_id) {
   Reader reader(frame.payload);
   Reply reply = read_reply(reader);
-  if (!reader.done() ||
+  if (!reader.ok() ||
       (reply.code != ReplyCode::Ok && reply.code != ReplyCode::NotFound)) {
     std::cerr << "Worker could not stop job " << job_id << ": " << reply.message
               << "\n";
@@ -510,7 +510,7 @@ std::optional<Writer> handle_sleep(const Frame &frame, Server &server, int fd) {
 void suspend_replied(const Frame &frame, Server &server) {
   Reader reader(frame.payload);
   Reply reply = read_reply(reader);
-  if (reader.done() && reply.code == ReplyCode::Ok) {
+  if (reader.ok() && reply.code == ReplyCode::Ok) {
     std::cout << "Worker is suspending\n";
     answer_sleep(server, ReplyCode::Ok, {});
     return;
@@ -729,9 +729,11 @@ std::optional<Writer> handle_request(const Frame &frame, Server &server, int fd,
   case MessageType::Suspend:
     break;
   }
-  std::cerr << "Unexpected message type " << static_cast<int>(frame.type)
-            << "\n";
-  return respond(ReplyCode::BadRequest, "unexpected message");
+  // Also reached by types from a newer release, which have no case above.
+  std::string type = std::to_string(static_cast<int>(frame.type));
+  std::cerr << "Unexpected message type " << type << "\n";
+  return respond(ReplyCode::BadRequest,
+                 "this Hutch does not support message type " + type);
 }
 
 int accept_client(Server &server) {

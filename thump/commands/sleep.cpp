@@ -17,7 +17,7 @@ int run_sleep(const Context &context, const Args &args) {
   }
   Reader reply(*body);
   bool already_asleep = reply.get_u8() != 0;
-  if (!reply.done()) {
+  if (!reply.ok()) {
     std::cerr << "Hutch sent an invalid reply\n";
     return 1;
   }

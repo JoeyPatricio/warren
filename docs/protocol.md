@@ -10,7 +10,7 @@ u32 length | u8 version | u8 type | u32 request_id | payload
 
 Length excludes its own four bytes. Version is 1. Payloads can be up to 1 MiB. Integers are big-endian. A string starts with its u32 byte length, a string list with its u32 item count.
 
-Send Hello first. A missing Hello or wrong token gets Unauthorized, then Hutch disconnects. Hutch also disconnects on invalid length, version or type, or after 5 seconds without a complete frame (15 for registered workers). The 5 seconds restart while a client is still reading a reply. A client with more than 4 MiB of unread replies is disconnected.
+Send Hello first. A missing Hello or wrong token gets Unauthorized, then Hutch disconnects. Hutch also disconnects on an invalid length or version, or after 5 seconds without a complete frame (15 for registered workers). The 5 seconds restart while a client is still reading a reply. A client with more than 4 MiB of unread replies is disconnected.
 
 Hutch and the worker number requests independently. Each Reply echoes the request ID and contains `u8 code, string message`, then the response body.
 
@@ -39,6 +39,15 @@ Requests go to Hutch except JobAssign, JobCancel and Suspend, which go to the wo
 | Logs | 17 | u64 job ID, u64 offset | u64 start, u8 finished, string bytes |
 
 Flags use 0 for false and 1 for true. Reply codes are Ok (0), BadRequest (1), NotFound (2), Failed (3), Unauthorized (4) and Busy (5).
+
+## Compatibility
+
+Every 1.x release speaks version 1, so Hutch, Thump and the worker can be updated separately. Breaking changes need version 2.
+
+- Existing type IDs, codes and fields never change.
+- New message types get new IDs. A receiver answers a type it doesn't know with BadRequest and keeps the connection open.
+- New fields go at the end of a request or an Ok body, and are optional. A receiver refuses a request with fields it doesn't know, so a sender adds them only when they're needed. Readers ignore unknown fields at the end of a reply.
+- Readers treat an unknown reply code as Failed.
 
 ## Jobs
 

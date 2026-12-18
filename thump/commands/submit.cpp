@@ -15,7 +15,7 @@ int run_submit(const Context &context, const Args &args) {
     }
     Reader reply(*body);
     std::vector<std::string> names = reply.get_strings();
-    if (!reply.done()) {
+    if (!reply.ok()) {
       std::cerr << "Hutch sent an invalid reply\n";
       return 1;
     }
@@ -67,7 +67,7 @@ int run_submit(const Context &context, const Args &args) {
   }
   Reader reply(*body);
   std::uint64_t id = reply.get_u64();
-  if (!reply.done()) {
+  if (!reply.ok()) {
     std::cerr << "Hutch sent an invalid reply\n";
     return 1;
   }

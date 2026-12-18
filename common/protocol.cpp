@@ -21,30 +21,6 @@ std::uint64_t get_be(std::string_view in, int size) {
 }
 
 // No default case, so -Wswitch flags any enum value missing here.
-bool known_type(std::uint8_t value) {
-  switch (static_cast<MessageType>(value)) {
-  case MessageType::Reply:
-  case MessageType::Ping:
-  case MessageType::Wake:
-  case MessageType::Submit:
-  case MessageType::ListScripts:
-  case MessageType::Hello:
-  case MessageType::Register:
-  case MessageType::Heartbeat:
-  case MessageType::JobAssign:
-  case MessageType::JobFinish:
-  case MessageType::Status:
-  case MessageType::Cancel:
-  case MessageType::JobCancel:
-  case MessageType::Suspend:
-  case MessageType::Sleep:
-  case MessageType::JobOutput:
-  case MessageType::Logs:
-    return true;
-  }
-  return false;
-}
-
 bool known_code(std::uint8_t value) {
   switch (static_cast<ReplyCode>(value)) {
   case ReplyCode::Ok:
@@ -97,7 +73,7 @@ Decoded decode_frame(std::string &buffer, Frame &frame) {
   }
   std::uint8_t version = buffer[4];
   std::uint8_t type = buffer[5];
-  if (version != protocol_version || !known_type(type)) {
+  if (version != protocol_version) {
     return Decoded::Invalid;
   }
   if (buffer.size() < length_size + length) {
@@ -174,7 +150,7 @@ void write_reply(Writer &writer, const Reply &reply) {
 Reply read_reply(Reader &reader) {
   std::uint8_t code = reader.get_u8();
   if (!known_code(code)) {
-    reader.fail();
+    code = static_cast<std::uint8_t>(ReplyCode::Failed);
   }
   return Reply{static_cast<ReplyCode>(code), reader.get_string()};
 }
