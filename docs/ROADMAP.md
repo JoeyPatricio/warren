@@ -1,29 +1,34 @@
-# Roadmap
+## Wake and suspend
 
-Minor releases keep protocol v1 compatible across Hutch, Thump and the worker. Breaking changes require a major release.
+- Idle detection for desktop and SSH sessions
+- Wake-on-LAN across repeated suspend cycles *
+- Job submission to a sleeping workstation
+- Wake retries during suspend
 
-## v1.0
+## Job output
 
-- Install on a fresh Pi, workstation and laptop. Verify the setup guide.
-- Test idle suspend with polkit, SSH idle timing and Wake-on-LAN after resume (`Wake-on: g`).
-- Retry wake packets if the workstation suspends during `thump wake`.
-- Buffer large replies and stream job output to Hutch for `thump logs <id> [-f]` while the workstation sleeps.
-- Limit stored output and clean up old logs on the Pi.
-- Script failure tests for worker shutdown mid-job, Hutch restart mid-queue and suspend during wake.
-- Make idle timeout, retry limit and listen addresses configurable.
-- Freeze protocol v1 and tag v1.0.
+- Buffered replies in Hutch *
+- Job output streaming to the Pi *
+- Log size limits and cleanup
+- `thump logs <id> [-f]` *
 
-## v1.1
+## First release
 
-- Add `thump status --json` and Grafana metrics.
-- Support `--no-wait` and `--timeout` on `thump wake`.
-- Limit job runtime with `thump submit --timeout`.
+- Fresh install on all three machines
+- Worker failure and Hutch restart tests *
+- Reboot recovery tests
+- Configurable timeouts, retry limits and listen addresses
+- Protocol v1 freeze and minor release compatibility
 
-## v1.2
+## Scripting and monitoring
 
-- Check free VRAM before starting a job.
-- Run agent jobs with `thump submit --ask`.
+- `thump status --json`
+- `thump wake --no-wait` and `--timeout`
+- Job time limits with `thump submit --timeout`
+- Grafana metrics *
 
-## v1.3
+## Later releases
 
-- Optional GUI.
+- Free VRAM checks before dispatch *
+- Agent jobs with `thump submit --ask` *
+- Graphical interface (stretch goal) *
