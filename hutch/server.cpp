@@ -225,6 +225,7 @@ void dispatch(Server &server) {
     return;
   }
   while (std::optional<QueuedJob> job = pick_next_job(server)) {
+    // Submit refuses agent jobs, but an older Hutch may have queued one.
     if (job->kind == "agent") {
       std::cerr << "Job " << job->id << " failed: agent jobs can't run yet\n";
       if (set_job_state(server.db, job->id, "failed") < 0) {
@@ -390,7 +391,9 @@ Writer handle_submit(const std::string &payload, Server &server) {
   if (!request.done() || (queue != Queue::Normal && queue != Queue::Short)) {
     return respond(ReplyCode::BadRequest, "malformed job");
   }
-  const char *kind = "command";
+  if (job.kind == JobKind::Agent) {
+    return respond(ReplyCode::BadRequest, "agent jobs are not supported yet");
+  }
   if (job.kind == JobKind::Script) {
     if (job.args.size() != 1) {
       return respond(ReplyCode::BadRequest, "script takes one name");
@@ -402,18 +405,11 @@ Writer handle_submit(const std::string &payload, Server &server) {
     }
     job.args = script->second;
   } else if (job.args.empty() || job.args[0].empty()) {
-    return respond(ReplyCode::BadRequest, job.kind == JobKind::Agent
-                                              ? "no prompt"
-                                              : "no command to run");
-  } else if (job.kind == JobKind::Agent) {
-    if (job.args.size() > 1) {
-      return respond(ReplyCode::BadRequest, "ask takes one prompt");
-    }
-    kind = "agent";
+    return respond(ReplyCode::BadRequest, "no command to run");
   }
   std::optional<std::int64_t> id =
-      queue_job(server.db, kind, queue == Queue::Short ? "short" : "normal",
-                job.cwd, job.args);
+      queue_job(server.db, "command",
+                queue == Queue::Short ? "short" : "normal", job.cwd, job.args);
   if (!id) {
     return respond(ReplyCode::Failed, "could not queue job");
   }

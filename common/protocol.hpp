@@ -54,7 +54,7 @@ enum class ReplyCode : std::uint8_t {
 // Hutch resolves a Script job to a Command before queueing it.
 enum class JobKind : std::uint8_t {
   Command = 1, // args: executable and its arguments
-  Agent,       // args: one prompt
+  Agent,       // args: one prompt. Reserved, Submit refuses it
   Script,      // args: one saved script name
 };
 

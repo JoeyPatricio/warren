@@ -44,15 +44,11 @@ int run_submit(const Context &context, const Args &args) {
   if (fields >= 2 && args[form] == "--") {
     job.kind = JobKind::Command;
     ++form;
-  } else if (fields == 2 && args[form] == "--ask") {
-    job.kind = JobKind::Agent;
-    ++form;
   } else if (fields == 1 && !args[form].empty() && args[form][0] != '-') {
     job.kind = JobKind::Script;
   } else {
     std::cerr << "Usage: thump submit [--short] [--cwd <dir>] <script>\n"
                  "       thump submit [--short] [--cwd <dir>] -- <cmd> [args]\n"
-                 "       thump submit [--short] [--cwd <dir>] --ask <prompt>\n"
                  "       thump submit --list\n";
     return 2;
   }
