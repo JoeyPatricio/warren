@@ -8,12 +8,17 @@
 extern "C" {
 #include <sys/pidfd.h>
 }
+#include <sys/ioctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <vector>
 
 // The shell's code for a command that could not run.
 constexpr int cannot_run = 127;
+// Holds output while the worker reconnects. Once it is full, the job blocks on
+// its next write. The most an unprivileged user can ask for by default.
+constexpr int pipe_size = 1 << 20;
+constexpr std::size_t chunk_size = 64 * 1024;
 
 std::optional<RunningJob> start_job(std::uint64_t id, const JobSpec &job) {
   std::vector<char *> argv;
@@ -21,15 +26,29 @@ std::optional<RunningJob> start_job(std::uint64_t id, const JobSpec &job) {
     argv.push_back(const_cast<char *>(arg.c_str()));
   }
   argv.push_back(nullptr);
+  int output[2];
+  if (pipe2(output, O_CLOEXEC) < 0) {
+    std::perror("pipe2");
+    return std::nullopt;
+  }
+  if (fcntl(output[0], F_SETPIPE_SZ, pipe_size) < 0) {
+    std::perror("fcntl(F_SETPIPE_SZ)");
+  }
   pid_t pid = fork();
   if (pid < 0) {
     std::perror("fork");
+    close(output[0]);
+    close(output[1]);
     return std::nullopt;
   }
   // Both sides set the group, so stop_job works whichever runs first.
   if (pid == 0) {
     setpgid(0, 0);
-    // The job's output goes to the worker's journal until it is streamed.
+    if (dup2(output[1], STDOUT_FILENO) < 0 ||
+        dup2(output[1], STDERR_FILENO) < 0) {
+      std::perror("dup2");
+      _exit(cannot_run);
+    }
     int null = open("/dev/null", O_RDONLY);
     if (null < 0 || dup2(null, STDIN_FILENO) < 0) {
       std::perror("/dev/null");
@@ -43,6 +62,7 @@ std::optional<RunningJob> start_job(std::uint64_t id, const JobSpec &job) {
     std::perror(argv[0]);
     _exit(cannot_run);
   }
+  close(output[1]);
   setpgid(pid, pid);
   // Nothing else reaps the child, so its pid can't be reused before this.
   int pidfd = pidfd_open(pid, 0);
@@ -50,9 +70,10 @@ std::optional<RunningJob> start_job(std::uint64_t id, const JobSpec &job) {
     std::perror("pidfd_open");
     kill(pid, SIGKILL);
     waitpid(pid, nullptr, 0);
+    close(output[0]);
     return std::nullopt;
   }
-  return RunningJob{id, pid, pidfd};
+  return RunningJob{id, pid, pidfd, output[0]};
 }
 
 void stop_job(const RunningJob &job) {
@@ -62,11 +83,38 @@ void stop_job(const RunningJob &job) {
   }
 }
 
+std::string read_output(RunningJob &job) {
+  std::string bytes(chunk_size, '\0');
+  ssize_t n = read(job.output, bytes.data(), bytes.size());
+  if (n < 0) {
+    std::perror("read(job output)");
+  }
+  if (n <= 0) {
+    close(job.output);
+    job.output = -1;
+    return {};
+  }
+  bytes.resize(n);
+  job.output_size += n;
+  return bytes;
+}
+
+int output_waiting(const RunningJob &job) {
+  int bytes = 0;
+  if (job.output >= 0 && ioctl(job.output, FIONREAD, &bytes) < 0) {
+    std::perror("ioctl(FIONREAD)");
+  }
+  return bytes;
+}
+
 std::uint8_t reap_job(const RunningJob &job) {
   siginfo_t info{};
   int waited =
       waitid(static_cast<idtype_t>(P_PIDFD), job.pidfd, &info, WEXITED);
   close(job.pidfd);
+  if (job.output >= 0) {
+    close(job.output);
+  }
   if (waited < 0) {
     // The pidfd was readable, so the job has exited. Report it as failed.
     std::perror("waitid");

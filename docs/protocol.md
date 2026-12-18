@@ -35,6 +35,7 @@ Requests go to Hutch except JobAssign, JobCancel and Suspend, which go to the wo
 | JobCancel | 13 | u64 job ID | - |
 | Suspend | 14 | u8 skip session check | - |
 | Sleep | 15 | - | u8 no worker registered |
+| JobOutput | 16 | u64 job ID, u64 offset, string bytes | - |
 
 Flags use 0 for false and 1 for true. Reply codes are Ok (0), BadRequest (1), NotFound (2), Failed (3), Unauthorized (4) and Busy (5).
 
@@ -55,6 +56,7 @@ States are `queued`, `running`, `done`, `failed` and `cancelled`. Timestamps use
 - The worker runs one job at a time. When both queues have work, Hutch dispatches three Short (2) jobs per Normal (1) job. On Busy, Hutch requeues the assignment and waits for JobFinish.
 - Only one worker can register. Register lists running jobs and unacknowledged completions. Hutch restores listed jobs to `running` if requeued and treats other running jobs as lost.
 - The worker sends Heartbeat every 5 seconds. Each worker frame renews the 60-second lease. Hutch grants the same grace period on startup. When the lease expires, running jobs count as lost. Hutch requeues each job twice and fails it on the third loss.
+- The worker sends a job's stdout and stderr as JobOutput, before its JobFinish. The offset counts from the start of the job's output. After a reconnect the worker resends whatever Hutch hasn't acknowledged, and Hutch skips bytes it already stored. Hutch keeps at most the last 16 MiB of each job's output and clears it when the job is dispatched again.
 - Cancel marks a job `cancelled`. For running jobs, JobCancel sends SIGTERM to the process group. JobFinish records the exit code without changing that state. Cancel returns NotFound for unknown IDs and BadRequest for finished jobs. JobCancel returns NotFound if the job already exited.
 - Signal exits use 128 plus the signal number. Failed `chdir` or `exec` returns 127.
 

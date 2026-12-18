@@ -28,6 +28,9 @@ using Scripts = std::map<std::string, std::vector<std::string>>;
 
 std::string unknown_script(const Scripts &scripts, const std::string &name);
 int send_wol(const char *mac_address);
+int store_output(const std::string &logs_dir, std::uint64_t job_id,
+                 std::uint64_t offset, std::string_view bytes);
+int clear_log(const std::string &logs_dir, std::uint64_t job_id);
 
 using Clock = std::chrono::steady_clock;
 
@@ -85,6 +88,7 @@ struct Server {
   const char *wol_addr;
   sqlite3 *db;
   const Scripts &scripts;
+  const std::string &logs_dir;
   std::unordered_map<int, Client> clients;
   int worker = -1; // fd of the registered worker, -1 if none
   // Set from JobAssign until JobFinish. A Busy reply also sets it, since the
@@ -221,7 +225,8 @@ void dispatch(Server &server) {
       }
       continue;
     }
-    if (set_job_state(server.db, job->id, "running") < 0) {
+    if (clear_log(server.logs_dir, job->id) < 0 ||
+        set_job_state(server.db, job->id, "running") < 0) {
       return;
     }
     Writer request;
@@ -329,6 +334,24 @@ Writer finish_job(const std::string &payload, Server &server, int fd) {
     return respond(ReplyCode::Failed, "could not record the job's state");
   }
   server.worker_busy = false;
+  return respond(ReplyCode::Ok);
+}
+
+Writer handle_output(const std::string &payload, Server &server, int fd) {
+  if (fd != server.worker) {
+    return respond(ReplyCode::BadRequest, "only the worker sends job output");
+  }
+  Reader request(payload);
+  std::uint64_t job_id = request.get_u64();
+  std::uint64_t offset = request.get_u64();
+  std::string bytes = request.get_string();
+  if (!request.done()) {
+    return respond(ReplyCode::BadRequest, "malformed JobOutput");
+  }
+  if (store_output(server.logs_dir, job_id, offset, bytes) < 0) {
+    return respond(ReplyCode::Failed,
+                   "could not store output of job " + std::to_string(job_id));
+  }
   return respond(ReplyCode::Ok);
 }
 
@@ -642,6 +665,8 @@ std::optional<Writer> handle_request(const Frame &frame, Server &server, int fd,
     return register_worker(frame.payload, server, fd, client);
   case MessageType::JobFinish:
     return finish_job(frame.payload, server, fd);
+  case MessageType::JobOutput:
+    return handle_output(frame.payload, server, fd);
   case MessageType::Status:
     return handle_status(frame.payload, server);
   case MessageType::Reply:
@@ -845,7 +870,8 @@ int on_timer(Server &server) {
 
 // The listener must be nonblocking.
 int run_server(int listener, const char *token, const char *wol_addr,
-               sqlite3 *db, const Scripts &scripts) {
+               sqlite3 *db, const Scripts &scripts,
+               const std::string &logs_dir) {
   sigset_t stop_signals;
   sigemptyset(&stop_signals);
   sigaddset(&stop_signals, SIGTERM);
@@ -873,7 +899,8 @@ int run_server(int listener, const char *token, const char *wol_addr,
       watch(epoll, signals) < 0) {
     return -1;
   }
-  Server server{epoll, listener, timer, token, wol_addr, db, scripts, {}};
+  Server server{epoll, listener, timer,    token, wol_addr,
+                db,    scripts,  logs_dir, {}};
   // Jobs left running by the previous Hutch get a full lease, so the worker
   // can register and report them first.
   server.lease_deadline = Clock::now() + lease_duration;

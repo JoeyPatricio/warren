@@ -17,7 +17,8 @@ using Scripts = std::map<std::string, std::vector<std::string>>;
 
 std::optional<Scripts> load_scripts(const char *path);
 int run_server(int listener, const char *token, const char *wol_addr,
-               sqlite3 *db, const Scripts &scripts);
+               sqlite3 *db, const Scripts &scripts,
+               const std::string &logs_dir);
 
 int main() {
   std::cout << std::unitbuf;
@@ -102,5 +103,7 @@ int main() {
     std::perror("listen");
     return 1;
   }
-  return run_server(fd, token, wol_addr, db.get(), *scripts) == 0 ? 0 : 1;
+  std::string logs_dir = std::string(state_dir) + "/logs";
+  return run_server(fd, token, wol_addr, db.get(), *scripts, logs_dir) == 0 ? 0
+                                                                            : 1;
 }

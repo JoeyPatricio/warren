@@ -20,6 +20,24 @@ namespace {
 
 // The handshake sends one frame at a time, so a fixed ID will do.
 constexpr std::uint32_t handshake_id = 1;
+// The worker stops reading a job's output at this many unacknowledged chunks,
+// so a chatty job can't delay heartbeat replies on a slow link.
+constexpr std::size_t max_unacked_chunks = 16;
+
+// Returns -1 after printing why unless the whole frame was sent.
+int send_all(int fd, const std::string &frame) {
+  ssize_t sent = send(fd, frame.data(), frame.size(), MSG_NOSIGNAL);
+  if (sent < 0) {
+    std::perror("send");
+    return -1;
+  }
+  // SO_SNDTIMEO can cut a send short.
+  if (static_cast<std::size_t>(sent) < frame.size()) {
+    std::cerr << "Hutch stopped reading\n";
+    return -1;
+  }
+  return 0;
+}
 
 // getaddrinfo, socket and connect. Returns the fd, or -1 after printing why.
 int connect_socket(const char *hutch_addr) {
@@ -49,10 +67,16 @@ int connect_socket(const char *hutch_addr) {
     return -1;
   }
   // Keeps exchange from waiting forever if Hutch never answers the handshake.
-  // run() only calls recv once poll says the socket is readable.
+  // run() only calls recv once poll says the socket is readable. The send
+  // limit keeps job output from blocking run() after the network drops.
   timeval timeout{10, 0};
   if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) < 0) {
     std::perror("setsockopt(SO_RCVTIMEO)");
+    close(fd);
+    return -1;
+  }
+  if (setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) < 0) {
+    std::perror("setsockopt(SO_SNDTIMEO)");
     close(fd);
     return -1;
   }
@@ -66,8 +90,7 @@ std::optional<std::string> exchange(int socket, std::string &buffer,
                                     MessageType type,
                                     std::string_view payload) {
   std::string request = encode_frame(type, handshake_id, payload);
-  if (send(socket, request.data(), request.size(), MSG_NOSIGNAL) < 0) {
-    std::perror("send");
+  if (send_all(socket, request) < 0) {
     return std::nullopt;
   }
   Frame frame;
@@ -109,7 +132,8 @@ std::optional<std::string> exchange(int socket, std::string &buffer,
 Connection::Connection(Connection &&other) noexcept
     : fd(other.fd), buffer(std::move(other.buffer)), next_id(other.next_id),
       pending_heartbeat(other.pending_heartbeat),
-      pending_finishes(std::move(other.pending_finishes)) {
+      pending_finishes(std::move(other.pending_finishes)),
+      pending_outputs(std::move(other.pending_outputs)) {
   // other's destructor still runs, and must not close the socket.
   other.fd = -1;
 }
@@ -137,7 +161,14 @@ void Connection::run(WorkerState &state) {
     return;
   }
 
-  // Results from before a reconnect, and frames that came with the handshake.
+  // Output and results from before a reconnect, and frames that came with the
+  // handshake. Output goes first, so a finished job's log is complete.
+  for (const OutputChunk &chunk : state.unacked_output) {
+    if (send_output(chunk) < 0) {
+      close(timer);
+      return;
+    }
+  }
   for (const auto &[job_id, exit_code] : state.unreported) {
     if (report_finish(job_id, exit_code) < 0) {
       close(timer);
@@ -150,10 +181,14 @@ void Connection::run(WorkerState &state) {
   }
 
   /* Event loop */
-  // poll skips the job entry while its fd is -1.
-  pollfd fds[] = {{fd, POLLIN, 0}, {timer, POLLIN, 0}, {-1, POLLIN, 0}};
+  // poll skips the job entries while their fd is -1.
+  pollfd fds[] = {
+      {fd, POLLIN, 0}, {timer, POLLIN, 0}, {-1, POLLIN, 0}, {-1, POLLIN, 0}};
   while (true) {
     fds[2].fd = state.job ? state.job->pidfd : -1;
+    fds[3].fd = state.job && state.unacked_output.size() < max_unacked_chunks
+                    ? state.job->output
+                    : -1;
     if (poll(fds, std::size(fds), -1) < 0) {
       if (errno == EINTR) {
         continue;
@@ -179,6 +214,10 @@ void Connection::run(WorkerState &state) {
         break;
       }
     }
+    // Before the exit, which closes the output. POLLHUP alone is end of file.
+    if (fds[3].revents != 0 && on_job_output(state) < 0) {
+      break;
+    }
     if ((fds[2].revents & POLLIN) && on_job_exit(state) < 0) {
       break;
     }
@@ -190,8 +229,7 @@ std::optional<std::uint32_t> Connection::send_frame(MessageType type,
                                                     std::string_view payload) {
   std::uint32_t id = next_id++;
   std::string request = encode_frame(type, id, payload);
-  if (send(fd, request.data(), request.size(), MSG_NOSIGNAL) < 0) {
-    std::perror("send");
+  if (send_all(fd, request) < 0) {
     return std::nullopt;
   }
   return id;
@@ -200,12 +238,7 @@ std::optional<std::uint32_t> Connection::send_frame(MessageType type,
 int Connection::send_reply(std::uint32_t request_id, const Reply &reply) {
   Writer body;
   write_reply(body, reply);
-  std::string frame = encode_frame(MessageType::Reply, request_id, body.bytes);
-  if (send(fd, frame.data(), frame.size(), MSG_NOSIGNAL) < 0) {
-    std::perror("send");
-    return -1;
-  }
-  return 0;
+  return send_all(fd, encode_frame(MessageType::Reply, request_id, body.bytes));
 }
 
 int Connection::report_finish(std::uint64_t job_id, std::uint8_t exit_code) {
@@ -221,6 +254,31 @@ int Connection::report_finish(std::uint64_t job_id, std::uint8_t exit_code) {
   return 0;
 }
 
+int Connection::send_output(const OutputChunk &chunk) {
+  Writer request;
+  request.put_u64(chunk.job_id);
+  request.put_u64(chunk.offset);
+  request.put_string(chunk.bytes);
+  std::optional<std::uint32_t> id =
+      send_frame(MessageType::JobOutput, request.bytes);
+  if (!id) {
+    return -1;
+  }
+  pending_outputs.insert(*id);
+  return 0;
+}
+
+int Connection::on_job_output(WorkerState &state) {
+  std::uint64_t offset = state.job->output_size;
+  std::string bytes = read_output(*state.job);
+  if (bytes.empty()) {
+    return 0;
+  }
+  // Kept until Hutch acknowledges it, so a reconnect sends it again.
+  state.unacked_output.push_back({state.job->id, offset, std::move(bytes)});
+  return send_output(state.unacked_output.back());
+}
+
 int Connection::on_heartbeat_timer() {
   if (pending_heartbeat) {
     std::cerr << "Hutch stopped answering heartbeats\n";
@@ -232,13 +290,28 @@ int Connection::on_heartbeat_timer() {
 
 int Connection::on_job_exit(WorkerState &state) {
   std::uint64_t job_id = state.job->id;
+  // Only what is there now: a background process the job left behind can hold
+  // the pipe open. Once the connection fails, the rest is only queued.
+  int sent = 0;
+  for (int left = output_waiting(*state.job); left > 0;) {
+    std::uint64_t offset = state.job->output_size;
+    std::string bytes = read_output(*state.job);
+    if (bytes.empty()) {
+      break;
+    }
+    left -= bytes.size();
+    state.unacked_output.push_back({job_id, offset, std::move(bytes)});
+    if (sent == 0) {
+      sent = send_output(state.unacked_output.back());
+    }
+  }
   std::uint8_t exit_code = reap_job(*state.job);
   state.job.reset();
   std::cout << "Job " << job_id << " exited with code "
             << static_cast<int>(exit_code) << "\n";
   // Kept until Hutch acknowledges it, so a reconnect sends it again.
   state.unreported[job_id] = exit_code;
-  return report_finish(job_id, exit_code);
+  return sent < 0 ? -1 : report_finish(job_id, exit_code);
 }
 
 int Connection::read_frames(WorkerState &state) {
@@ -292,8 +365,9 @@ int Connection::handle_frame(const Frame &frame, WorkerState &state) {
     return -1;
   }
   auto finish = pending_finishes.find(frame.request_id);
+  bool output = pending_outputs.erase(frame.request_id) != 0;
   if (frame.request_id != pending_heartbeat &&
-      finish == pending_finishes.end()) {
+      finish == pending_finishes.end() && !output) {
     std::cerr << "Hutch replied to unknown request " << frame.request_id
               << "\n";
     return -1;
@@ -306,9 +380,14 @@ int Connection::handle_frame(const Frame &frame, WorkerState &state) {
   }
   if (reply.code != ReplyCode::Ok) {
     std::cerr << "Hutch: " << reply.message << "\n";
-    return -1;
+    // Output Hutch can't store is dropped, or a full disk would stop the job.
+    if (!output) {
+      return -1;
+    }
   }
-  if (finish != pending_finishes.end()) {
+  if (output) {
+    state.unacked_output.pop_front();
+  } else if (finish != pending_finishes.end()) {
     state.unreported.erase(finish->second);
     pending_finishes.erase(finish);
   } else {
