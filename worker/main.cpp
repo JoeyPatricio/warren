@@ -4,13 +4,22 @@
 #include <cstdlib>
 #include <iostream>
 #include <optional>
+#include <string_view>
 #include <thread>
 
 // Long enough not to spin while Hutch is down, short enough that the worker
 // re-registers soon after the Pi or the network comes back.
 constexpr std::chrono::seconds retry_delay{ 2 };
 
-int main() {
+int main(int argc, char **argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--version") {
+    std::cout << "warren-worker " WARREN_VERSION "\n";
+    return 0;
+  }
+  if (argc > 1) {
+    std::cerr << "Usage: warren-worker [--version]\n";
+    return 2;
+  }
   std::cout << std::unitbuf;
   const char *hutch_addr = std::getenv("HUTCH_ADDR");
   if (hutch_addr == nullptr) {

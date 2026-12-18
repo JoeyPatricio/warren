@@ -20,19 +20,29 @@ const Command commands[] = {
     {"cancel", "Cancel a queued or running job", run_cancel},
 };
 
-void print_usage() {
-  std::cerr << "Usage: thump <command> [args]\n\nCommands:\n";
+void print_usage(std::ostream &out) {
+  out << "Usage: thump <command> [args]\n"
+         "       thump --help | --version\n\n"
+         "Commands:\n";
   for (const Command &command : commands) {
-    std::cerr << "  " << command.name << "\t" << command.description << "\n";
+    out << "  " << command.name << "\t" << command.description << "\n";
   }
 }
 
 int main(int argc, char **argv) {
   if (argc < 2) {
-    print_usage();
+    print_usage(std::cerr);
     return 2;
   }
   std::string_view name = argv[1];
+  if (name == "--help") {
+    print_usage(std::cout);
+    return 0;
+  }
+  if (name == "--version") {
+    std::cout << "thump " WARREN_VERSION "\n";
+    return 0;
+  }
   for (const Command &command : commands) {
     if (command.name != name) {
       continue;
@@ -50,6 +60,6 @@ int main(int argc, char **argv) {
     return command.run(Context{hutch_addr, token}, Args(argv + 2, argv + argc));
   }
   std::cerr << "Unknown command: " << name << "\n";
-  print_usage();
+  print_usage(std::cerr);
   return 2;
 }

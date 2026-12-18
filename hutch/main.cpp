@@ -10,6 +10,7 @@
 #include <optional>
 #include <sqlite3.h>
 #include <string>
+#include <string_view>
 #include <sys/socket.h>
 #include <vector>
 
@@ -20,7 +21,15 @@ int run_server(int listener, const char *token, const char *wol_addr,
                sqlite3 *db, const Scripts &scripts,
                const std::string &logs_dir);
 
-int main() {
+int main(int argc, char **argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--version") {
+    std::cout << "hutch " WARREN_VERSION "\n";
+    return 0;
+  }
+  if (argc > 1) {
+    std::cerr << "Usage: hutch [--version]\n";
+    return 2;
+  }
   std::cout << std::unitbuf;
   const char *token = std::getenv("HUTCH_TOKEN");
   if (token == nullptr || *token == '\0') {
