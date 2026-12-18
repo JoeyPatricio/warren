@@ -10,8 +10,6 @@ Warren lets you run jobs on a remote GPU workstation without leaving it on all d
 - `hutch` runs on an always-on Linux device such as a Raspberry Pi. It queues jobs and wakes the workstation with Wake-on-LAN.
 - `warren-worker` runs jobs on the workstation and suspends it when idle.
 
-[Protocol](docs/protocol.md) | [Roadmap](docs/ROADMAP.md)
-
 ## Setup
 
 Build on each Linux machine with CMake 3.20+, a C++17 compiler and SQLite development headers.
@@ -69,3 +67,5 @@ thump logs 1
 `thump logs <id>` shows the end of a job's output, up to 16 MiB, even while the workstation sleeps. Hutch deletes it a week after the job finished. Add `-f` to follow a running job. Python holds back its output unless it runs as `python -u`.
 
 For the services' own logs, run `journalctl -fu hutch` on the Pi or `journalctl -fu 'warren-worker@*'` on the workstation.
+
+[Protocol](docs/protocol.md) | [Roadmap](docs/ROADMAP.md)
