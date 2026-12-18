@@ -9,3 +9,7 @@ add_subdirectory(common)
 add_subdirectory(hutch)
 add_subdirectory(thump)
 add_subdirectory(worker)
+
+enable_testing()
+add_test(NAME integration
+         COMMAND ${PROJECT_SOURCE_DIR}/tests/integration.sh ${PROJECT_BINARY_DIR})

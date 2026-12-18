@@ -7,6 +7,8 @@ cmake -S . -B build
 cmake --build build
 ```
 
+`ctest --test-dir build` runs the tests on one machine. They need Python 3 and unprivileged user namespaces, and never suspend it.
+
 Generate one shared token with `openssl rand -hex 32`. Replace `<token>` and the example addresses below. Keep TCP port 7420 on a trusted network. Anyone with the token can run commands on the workstation.
 
 ## Raspberry Pi

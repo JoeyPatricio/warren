@@ -1,0 +1,199 @@
+#!/bin/sh
+# Usage: tests/integration.sh <build dir>
+# Runs Hutch, the worker and Thump in private namespaces, so nothing reaches
+# the real network. Needs unprivileged user namespaces, iproute2 and Python 3.
+set -u
+if [ -z "${WARREN_TEST_NS:-}" ]; then
+  build=$(realpath "$1")
+  cd "$(dirname "$0")" || exit 1
+  WARREN_TEST_NS=1 exec unshare -rnm --pid --fork --kill-child --mount-proc \
+    sh integration.sh "$build"
+fi
+
+build=$1
+dir=$(mktemp -d)
+logs=$dir/logs
+failed=0
+trap 'rm -rf "$dir"' EXIT
+
+# The MTU of a real link. Loopback's 64 KiB hides partial sends.
+ip link set lo up mtu 1500
+# A route for the wake broadcast, which goes nowhere.
+ip link add dummy0 type dummy
+ip addr add 192.0.2.1/24 dev dummy0
+ip link set dummy0 up
+ip route add default dev dummy0
+
+# The worker must never suspend the machine running the tests.
+mkdir "$dir/bin"
+printf '#!/bin/sh\necho "$*" >>%s/systemctl\nexit 1\n' "$dir" >"$dir/bin/systemctl"
+printf '#!/bin/sh\necho "[]"\n' >"$dir/bin/loginctl"
+chmod +x "$dir/bin/systemctl" "$dir/bin/loginctl"
+export PATH="$dir/bin:$PATH" HUTCH_ADDR=127.0.0.1 HUTCH_TOKEN=test
+
+: >"$dir/scripts"
+
+start_hutch() {
+  WOL_ADDR=00:00:00:00:00:00 SCRIPTS_FILE=$dir/scripts STATE_DIRECTORY=$dir \
+    "$build/hutch/hutch" >>"$dir/hutch.log" 2>&1 &
+  hutch=$!
+  wait_for 5 thump ping
+}
+
+start_worker() {
+  "$build/worker/warren-worker" >>"$dir/worker.log" 2>&1 &
+  worker=$!
+  wait_for 10 awake
+}
+
+# stop <pid> [signal]
+stop() {
+  kill "-${2:-TERM}" "$1"
+  wait "$1" 2>/dev/null
+}
+
+thump() { "$build/thump/thump" "$@"; }
+awake() { thump status | grep -q '^Workstation: awake'; }
+state() { thump status "$1" | awk '/^State/ { print $2 }'; }
+is() { [ "$(state "$1")" = "$2" ]; }
+ended() { case $(state "$1") in done | failed | cancelled) ;; *) false ;; esac; }
+has_output() { [ -n "$(thump logs "$1")" ]; }
+sum() { cksum | tr '\n' ' '; }
+sql() { python3 -c 'import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db: db.execute(sys.argv[2])' "$dir/hutch.db" "$1"; }
+
+# wait_for <seconds> <command...>
+wait_for() {
+  tries=$(($1 * 5))
+  shift
+  while ! "$@" >/dev/null 2>&1; do
+    tries=$((tries - 1))
+    if [ $tries -le 0 ]; then
+      echo "timed out waiting for: $*"
+      return 1
+    fi
+    sleep 0.2
+  done
+}
+
+# run <command...>: runs a job to its end and sets id.
+run() {
+  id=$(thump submit -- "$@")
+  wait_for 60 ended "$id"
+}
+
+# check <name> <got> <want>
+check() {
+  if [ "$2" = "$3" ]; then
+    echo "ok    $1"
+  else
+    echo "FAIL  $1: got '$2', want '$3'"
+    failed=$((failed + 1))
+  fi
+}
+
+start_hutch
+
+# Waking
+thump wake >"$dir/out" 2>&1 &
+waiter=$!
+sleep 1
+start_worker
+wait $waiter
+check "wake waits for the worker" "$? $(cat "$dir/out")" "0 Worker is awake"
+
+# Output
+run sh -c 'echo out; echo err >&2; exit 3'
+check "stdout and stderr" "$(thump logs "$id" | tr '\n' ' ')$(state "$id")" "out err failed"
+run no-such-program
+check "a failed exec is in the log" "$(thump logs "$id")" "no-such-program: No such file or directory"
+run sh -c 'seq 200000'
+check "a burst just before exit" "$(thump logs "$id" | sum)" "$(seq 200000 | sum)"
+run sh -c 'sleep 100 & echo parent'
+check "a background process doesn't hold the job" "$(thump logs "$id") $(state "$id")" "parent done"
+run sh -c 'seq 3000000'
+thump logs "$id" >"$dir/out" 2>"$dir/err"
+size=$(wc -c <"$dir/out")
+check "a long log keeps its end" "$(sum <"$dir/out")" "$(seq 3000000 | tail -c "$size" | sum)"
+check "a long log says what is missing" "$(cat "$dir/err")" "[$((22888896 - size)) bytes not kept]"
+id=$(thump submit -- sh -c 'for i in 1 2 3; do echo $i; sleep 1; done')
+check "logs -f ends with the job" "$(thump logs "$id" -f | tr '\n' ' ')" "1 2 3 "
+
+# Cancelling
+id=$(thump submit -- sh -c 'echo started; sleep 100')
+wait_for 10 has_output "$id"
+thump cancel "$id"
+wait_for 10 grep -q "Job $id exited with code 143" "$dir/hutch.log"
+check "cancel stops the job" "$? $(state "$id")" "0 cancelled"
+
+# Long replies
+run echo $(head -c 900000 /dev/zero | tr '\0' a | fold -w 100000)
+status=$(printf %016x "$id")
+check "a reader that starts late" "$(python3 client.py 11 "$status" 2 | cut -c 1-3)" "0 9"
+check "a reader slower than the timeout" "$(python3 client.py 11 "$status" 0 100000 | cut -c 1-3)" "0 9"
+
+# Hutch failures
+slow='i=0; while [ $i -lt 200 ]; do seq $((i * 200)) $((i * 200 + 199)); sleep 0.02; i=$((i + 1)); done'
+id=$(thump submit -- sh -c "$slow")
+queued=$(thump submit -- echo queued)
+wait_for 10 has_output "$id"
+stop $hutch KILL
+sleep 1
+start_hutch
+wait_for 60 ended "$queued"
+check "Hutch killed during a job" "$(thump logs "$id" | sum)$(state "$id")" "$(seq 0 39999 | sum)done"
+check "the queue survives a Hutch restart" "$(thump logs "$queued")" "queued"
+id=$(thump submit -- sh -c 'sleep 2; seq 100000; exit 4')
+wait_for 10 is "$id" running
+stop $hutch
+sleep 4
+start_hutch
+wait_for 30 ended "$id"
+check "a job ends while Hutch is down" "$(thump logs "$id" | sum)$(thump status "$id" | awk '/^Exit/ { print $2 }')" "$(seq 100000 | sum)4"
+id=$(thump submit -- sh -c 'seq 1000000; sleep 1; seq 1000000')
+kill -STOP $hutch
+sleep 16
+kill -CONT $hutch
+wait_for 60 ended "$id"
+check "Hutch freezes during a job" "$(thump logs "$id" | sum)$(state "$id")" "$( (seq 1000000; seq 1000000) | sum)done"
+
+# Worker failures
+id=$(thump submit -- sh -c 'echo run; sleep 100')
+for attempt in 1 2 3; do
+  wait_for 10 has_output "$id"
+  check "attempt $attempt starts a fresh log" "$(thump logs "$id") $(state "$id")" "run running"
+  stop $worker KILL
+  start_worker
+done
+check "a job lost three times fails" "$(state "$id")" "failed"
+
+# Storage
+mkdir -p "$logs"
+mount -t tmpfs -o size=1m none "$logs"
+run sh -c 'seq 500000'
+check "a full disk doesn't stop the job" "$(state "$id") $(find "$logs" -type f -empty | wc -l)" "done 0"
+umount "$logs"
+run echo old
+old=$id
+run echo new
+sql "UPDATE jobs SET FinishedAt = strftime('%s', 'now') - 604860 WHERE ID = $old"
+stop $hutch
+start_hutch
+wait_for 10 grep -q "Deleted the old log of job $old" "$dir/hutch.log"
+check "logs go after a week" "$(thump logs "$old")$(thump logs "$id")" "new"
+
+# Suspending
+wait_for 10 awake
+check "sleep" "$(thump sleep)" "Workstation is suspending"
+wait_for 10 grep -qx suspend "$dir/systemctl"
+check "the worker asks systemd to suspend" $? 0
+wait_for 10 awake
+check "the worker registers again afterwards" $? 0
+
+stop $worker
+kill $hutch
+wait $hutch
+check "Hutch exits cleanly" $? 0
+check "no sanitizer errors" "$(grep -hE 'Sanitizer|runtime error' "$dir"/*.log)" ""
+echo "$failed failed"
+[ $failed -eq 0 ]
