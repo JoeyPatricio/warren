@@ -33,6 +33,7 @@ int store_output(const std::string &logs_dir, std::uint64_t job_id,
 int read_log(const std::string &logs_dir, std::uint64_t job_id,
              std::uint64_t &offset, std::string &bytes);
 int clear_log(const std::string &logs_dir, std::uint64_t job_id);
+void delete_old_logs(sqlite3 *db, const std::string &logs_dir);
 
 using Clock = std::chrono::steady_clock;
 
@@ -53,6 +54,8 @@ static_assert(lease_duration > worker_timeout,
 constexpr std::chrono::seconds wake_retry{60};
 // How long the worker sits idle before Hutch asks it to suspend.
 constexpr std::chrono::minutes idle_timeout{20};
+// How often Hutch deletes old logs.
+constexpr std::chrono::hours log_cleanup_interval{24};
 // A client whose unsent replies pass this has stopped reading.
 constexpr std::size_t max_outbox = 4 * max_payload;
 
@@ -118,6 +121,8 @@ struct Server {
   // Kept in memory only, so a Hutch restart drops the hold.
   std::optional<std::uint64_t> held_since = std::nullopt;
   std::optional<SleepRequest> sleep_request = std::nullopt;
+  // The first cleanup runs the first time the timer fires.
+  Clock::time_point next_log_cleanup = Clock::now();
 };
 
 int watch(int epoll, int fd) {
@@ -894,8 +899,12 @@ int on_timer(Server &server) {
   } else if (server.idle_since) {
     next = std::min(next, *server.idle_since + idle_timeout);
   }
-  return next == Clock::time_point::max() ? 0
-                                          : arm_timer(server.timer, next - now);
+  if (server.next_log_cleanup <= now) {
+    delete_old_logs(server.db, server.logs_dir);
+    server.next_log_cleanup = now + log_cleanup_interval;
+  }
+  next = std::min(next, server.next_log_cleanup);
+  return arm_timer(server.timer, next - now);
 }
 
 // The listener must be nonblocking.

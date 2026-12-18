@@ -1,17 +1,22 @@
+#include "queue.hpp"
+
 #include <algorithm>
 #include <cerrno>
 #include <cstdint>
 #include <cstring>
+#include <ctime>
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <unistd.h>
+#include <vector>
 
 namespace fs = std::filesystem;
 
@@ -22,14 +27,19 @@ constexpr std::size_t max_segments = 4;
 // The most output one Logs reply carries.
 constexpr std::size_t max_log_read = 512 * 1024;
 
-std::set<std::uint64_t> list_segments(const fs::path &dir,
-                                      std::error_code &error) {
-  std::set<std::uint64_t> segments;
+// How long a log is kept after its job finished, in seconds.
+constexpr std::uint64_t log_retention = 7 * 24 * 60 * 60;
+
+// Job directories are named after the job's ID, and their segments after an
+// offset.
+std::set<std::uint64_t> list_numbers(const fs::path &dir,
+                                     std::error_code &error) {
+  std::set<std::uint64_t> numbers;
   for (fs::directory_iterator file(dir, error), end; !error && file != end;
        file.increment(error)) {
-    segments.insert(std::stoull(file->path().filename().string()));
+    numbers.insert(std::stoull(file->path().filename().string()));
   }
-  return segments;
+  return numbers;
 }
 
 // Skips bytes already stored, which the worker sends again after a reconnect.
@@ -41,7 +51,7 @@ int store_output(const std::string &logs_dir, std::uint64_t job_id,
   fs::create_directories(dir, error);
   std::set<std::uint64_t> segments;
   if (!error) {
-    segments = list_segments(dir, error);
+    segments = list_numbers(dir, error);
   }
   std::uint64_t start = offset;
   std::uint64_t size = 0;
@@ -105,7 +115,7 @@ int read_log(const std::string &logs_dir, std::uint64_t job_id,
   bytes.clear();
   fs::path dir = fs::path(logs_dir) / std::to_string(job_id);
   std::error_code error;
-  std::set<std::uint64_t> segments = list_segments(dir, error);
+  std::set<std::uint64_t> segments = list_numbers(dir, error);
   if (error == std::errc::no_such_file_or_directory ||
       (!error && segments.empty())) {
     offset = 0;
@@ -161,4 +171,29 @@ int clear_log(const std::string &logs_dir, std::uint64_t job_id) {
     return -1;
   }
   return 0;
+}
+
+// Goes by when the job finished, since a running job can be quiet for days.
+void delete_old_logs(sqlite3 *db, const std::string &logs_dir) {
+  std::error_code error;
+  std::set<std::uint64_t> job_ids = list_numbers(logs_dir, error);
+  if (error) {
+    // Missing until the first job prints something.
+    if (error != std::errc::no_such_file_or_directory) {
+      std::cerr << "Could not read " << logs_dir << ": " << error.message()
+                << "\n";
+    }
+    return;
+  }
+  std::uint64_t now = std::time(nullptr);
+  for (std::uint64_t id : job_ids) {
+    std::optional<std::vector<JobStatus>> jobs = read_jobs(db, id);
+    if (!jobs || jobs->empty() || jobs->front().finished_at == 0 ||
+        jobs->front().finished_at + log_retention > now) {
+      continue;
+    }
+    if (clear_log(logs_dir, id) == 0) {
+      std::cout << "Deleted the old log of job " << id << "\n";
+    }
+  }
 }

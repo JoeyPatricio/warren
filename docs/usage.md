@@ -46,6 +46,6 @@ thump logs 1
 
 `thump wake --hold` prevents idle suspend. `thump sleep` releases the hold and requests immediate suspend, even during an active desktop session. A running job blocks suspend.
 
-`thump logs <id>` shows the end of a job's output, up to 16 MiB, even while the workstation sleeps. Add `-f` to follow a running job. Python holds back its output unless it runs as `python -u`.
+`thump logs <id>` shows the end of a job's output, up to 16 MiB, even while the workstation sleeps. Hutch deletes it a week after the job finished. Add `-f` to follow a running job. Python holds back its output unless it runs as `python -u`.
 
 For the services' own logs, run `journalctl -fu hutch` on the Pi or `journalctl -fu 'warren-worker@*'` on the workstation.
