@@ -57,6 +57,7 @@ awake() { thump status | grep -q '^Workstation: awake'; }
 state() { thump status "$1" | awk '/^State/ { print $2 }'; }
 is() { [ "$(state "$1")" = "$2" ]; }
 ended() { case $(state "$1") in done | failed | cancelled) ;; *) false ;; esac; }
+resent() { [ "$(grep -c 'Wake packets sent' "$dir/hutch.log")" -ge 2 ]; }
 has_output() { [ -n "$(thump logs "$1")" ]; }
 sum() { cksum | tr '\n' ' '; }
 sql() { python3 -c 'import sqlite3, sys
@@ -97,7 +98,8 @@ start_hutch
 # Waking
 thump wake >"$dir/out" 2>&1 &
 waiter=$!
-sleep 1
+wait_for 70 resent
+check "wake sends its packets again" $? 0
 start_worker
 wait $waiter
 check "wake waits for the worker" "$? $(cat "$dir/out")" "0 Worker is awake"

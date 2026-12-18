@@ -49,7 +49,7 @@ constexpr std::chrono::seconds worker_timeout{heartbeat_interval * 3};
 constexpr std::chrono::seconds lease_duration{60};
 static_assert(lease_duration > worker_timeout,
               "a registered worker must not lose its lease");
-// How often Hutch sends wake packets again while jobs wait for a worker.
+// How often Hutch sends wake packets again while something waits for a worker.
 // Covers a lost packet and one sent while the workstation was going down.
 constexpr std::chrono::seconds wake_retry{60};
 // How long the worker sits idle before Hutch asks it to suspend.
@@ -111,7 +111,7 @@ struct Server {
   // When the running jobs are lost unless the worker is heard from. Every
   // running job is the worker's once it registers, so one lease covers them.
   std::optional<Clock::time_point> lease_deadline = std::nullopt;
-  // When wake_for_jobs runs again, set while jobs wait for a worker.
+  // When wake_worker runs again, set while something waits for a worker.
   std::optional<Clock::time_point> next_wake = std::nullopt;
   // When the worker last became idle, unset while it is not.
   std::optional<Clock::time_point> idle_since = std::nullopt;
@@ -254,17 +254,22 @@ void dispatch(Server &server) {
   }
 }
 
-// Wakes the workstation if jobs are queued and no worker is registered.
-void wake_for_jobs(Server &server) {
+// Wakes the workstation if no worker is registered and a job or a thump wake
+// waits for one.
+void wake_worker(Server &server) {
   if (server.worker >= 0) {
     return;
   }
-  if (!next_queued_job(server.db, "short") &&
+  bool wanted = std::any_of(server.clients.begin(), server.clients.end(),
+                            [](const auto &client) {
+                              return client.second.wake_request.has_value();
+                            });
+  if (!wanted && !next_queued_job(server.db, "short") &&
       !next_queued_job(server.db, "normal")) {
     return;
   }
   if (send_wol(server.wol_addr) < 0) {
-    std::cerr << "Could not wake the worker for queued jobs\n";
+    std::cerr << "Could not wake the worker\n";
   }
   server.next_wake = Clock::now() + wake_retry;
 }
@@ -413,7 +418,7 @@ Writer handle_submit(const std::string &payload, Server &server) {
   if (!id) {
     return respond(ReplyCode::Failed, "could not queue job");
   }
-  wake_for_jobs(server);
+  wake_worker(server);
   Writer reply = respond(ReplyCode::Ok);
   reply.put_u64(*id);
   return reply;
@@ -672,6 +677,7 @@ std::optional<Writer> handle_request(const Frame &frame, Server &server, int fd,
     if (send_wol(server.wol_addr) < 0) {
       return respond(ReplyCode::Failed, "could not send wake packet");
     }
+    server.next_wake = Clock::now() + wake_retry;
     client.wake_request = frame.request_id;
     client.deadline = Clock::now() + wake_timeout;
     return std::nullopt;
@@ -775,7 +781,7 @@ int close_client(Server &server, int fd) {
     server.suspend_request.reset();
     answer_sleep(server, ReplyCode::Failed,
                  "the worker disconnected before answering");
-    wake_for_jobs(server);
+    wake_worker(server);
   } else if (server.sleep_request && server.sleep_request->fd == fd) {
     server.sleep_request.reset();
   }
@@ -879,15 +885,15 @@ int on_timer(Server &server) {
     server.lease_deadline.reset();
     // Any database error is printed, and the jobs wait for the next Register.
     reconcile_jobs(server.db, {});
-    wake_for_jobs(server);
+    wake_worker(server);
   } else if (server.lease_deadline) {
     next = std::min(next, *server.lease_deadline);
   }
   if (server.next_wake && *server.next_wake <= now) {
     server.next_wake.reset();
-    wake_for_jobs(server);
+    wake_worker(server);
   }
-  // wake_for_jobs may have set it again.
+  // wake_worker may have set it again.
   if (server.next_wake) {
     next = std::min(next, *server.next_wake);
   }

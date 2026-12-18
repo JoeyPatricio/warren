@@ -73,7 +73,7 @@ States are `queued`, `running`, `done`, `failed` and `cancelled`. Timestamps use
 
 ## Power
 
-Wake sends a magic packet if the worker is offline and waits up to 120 seconds for Register before returning Failed. Queued jobs trigger separate wake attempts on submission, requeue or disconnect, then every 60 seconds while offline.
+Wake sends a magic packet if the worker is offline, sends it again after 60 seconds and waits up to 120 seconds for Register before returning Failed. Queued jobs trigger separate wake attempts on submission, requeue or disconnect, then every 60 seconds while offline.
 
 A hold blocks idle suspend until Sleep or a Hutch restart. Sleep releases the hold even if busy. Hutch returns Ok if the worker is offline and Busy during a job or pending suspend. Otherwise, Hutch requests Suspend without a session check and forwards the result.
 
