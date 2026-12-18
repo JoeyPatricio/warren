@@ -42,7 +42,7 @@ printf 'HUTCH_ADDR=192.168.1.2\nHUTCH_TOKEN=<token>\n' > .env
 sh deploy/install.sh worker
 ```
 
-The installer grants that user suspend permission through polkit. After 20 minutes without work, the worker suspends if logind reports all user sessions idle. On Sway, use `swayidle idlehint <seconds>` to report inactivity.
+The installer grants that user suspend permission through polkit. After 20 minutes without work, the worker suspends if logind reports all user sessions idle.
 
 ### Laptop
 

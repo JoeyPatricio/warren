@@ -3,22 +3,12 @@
 - Idle detection for desktop and SSH sessions
 - Wake-on-LAN across repeated suspend cycles *
 - Job submission to a sleeping workstation
-- Wake retries during suspend
 
-## Job output
-
-- Buffered replies in Hutch *
-- Job output streaming to the Pi *
-- Log size limits and cleanup
-- `thump logs <id> [-f]` *
-
-## First release
+## Installation and recovery
 
 - Fresh install on all three machines
-- Worker failure and Hutch restart tests *
 - Reboot recovery tests
 - Configurable timeouts, retry limits and listen addresses
-- Protocol v1 freeze and minor release compatibility
 
 ## Scripting and monitoring
 
