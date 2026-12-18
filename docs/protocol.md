@@ -36,6 +36,7 @@ Requests go to Hutch except JobAssign, JobCancel and Suspend, which go to the wo
 | Suspend | 14 | u8 skip session check | - |
 | Sleep | 15 | - | u8 no worker registered |
 | JobOutput | 16 | u64 job ID, u64 offset, string bytes | - |
+| Logs | 17 | u64 job ID, u64 offset | u64 start, u8 finished, string bytes |
 
 Flags use 0 for false and 1 for true. Reply codes are Ok (0), BadRequest (1), NotFound (2), Failed (3), Unauthorized (4) and Busy (5).
 
@@ -57,6 +58,7 @@ States are `queued`, `running`, `done`, `failed` and `cancelled`. Timestamps use
 - Only one worker can register. Register lists running jobs and unacknowledged completions. Hutch restores listed jobs to `running` if requeued and treats other running jobs as lost.
 - The worker sends Heartbeat every 5 seconds. Each worker frame renews the 60-second lease. Hutch grants the same grace period on startup. When the lease expires, running jobs count as lost. Hutch requeues each job twice and fails it on the third loss.
 - The worker sends a job's stdout and stderr as JobOutput, before its JobFinish. The offset counts from the start of the job's output. After a reconnect the worker resends whatever Hutch hasn't acknowledged, and Hutch skips bytes it already stored. Hutch keeps at most the last 16 MiB of each job's output and clears it when the job is dispatched again.
+- Logs returns up to 512 KiB of a job's output from the offset, and no bytes at the end of the log. Start is where the bytes begin. It's past the offset if Hutch didn't keep that output, and before it if the log was cleared for a retry. To follow a job, ask again from start plus the byte count until the job has finished and no bytes come back. A cancelled job counts as finished even while it shuts down.
 - Cancel marks a job `cancelled`. For running jobs, JobCancel sends SIGTERM to the process group. JobFinish records the exit code without changing that state. Cancel returns NotFound for unknown IDs and BadRequest for finished jobs. JobCancel returns NotFound if the job already exited.
 - Signal exits use 128 plus the signal number. Failed `chdir` or `exec` returns 127.
 

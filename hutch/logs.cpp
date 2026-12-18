@@ -4,7 +4,9 @@
 #include <cstring>
 #include <fcntl.h>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <set>
 #include <string>
 #include <string_view>
@@ -17,6 +19,18 @@ namespace fs = std::filesystem;
 // so dropping the oldest keeps the end of a long log. At most 16 MiB a job.
 constexpr std::size_t segment_size = 4 << 20;
 constexpr std::size_t max_segments = 4;
+// The most output one Logs reply carries.
+constexpr std::size_t max_log_read = 512 * 1024;
+
+std::set<std::uint64_t> list_segments(const fs::path &dir,
+                                      std::error_code &error) {
+  std::set<std::uint64_t> segments;
+  for (fs::directory_iterator file(dir, error), end; !error && file != end;
+       file.increment(error)) {
+    segments.insert(std::stoull(file->path().filename().string()));
+  }
+  return segments;
+}
 
 // Skips bytes already stored, which the worker sends again after a reconnect.
 // Returns -1 after printing why if the rest could not be stored.
@@ -26,9 +40,8 @@ int store_output(const std::string &logs_dir, std::uint64_t job_id,
   std::error_code error;
   fs::create_directories(dir, error);
   std::set<std::uint64_t> segments;
-  for (fs::directory_iterator file(dir, error), end; !error && file != end;
-       file.increment(error)) {
-    segments.insert(std::stoull(file->path().filename().string()));
+  if (!error) {
+    segments = list_segments(dir, error);
   }
   std::uint64_t start = offset;
   std::uint64_t size = 0;
@@ -80,6 +93,60 @@ int store_output(const std::string &logs_dir, std::uint64_t job_id,
     if (error) {
       std::cerr << "Could not trim " << dir << ": " << error.message() << "\n";
     }
+  }
+  return 0;
+}
+
+// Reads output from offset on. Moves offset to where bytes really starts: later
+// if that output was not kept, or back to the start if the log was cleared.
+// Leaves bytes empty at the end of the log. Returns -1 after printing why.
+int read_log(const std::string &logs_dir, std::uint64_t job_id,
+             std::uint64_t &offset, std::string &bytes) {
+  bytes.clear();
+  fs::path dir = fs::path(logs_dir) / std::to_string(job_id);
+  std::error_code error;
+  std::set<std::uint64_t> segments = list_segments(dir, error);
+  if (error == std::errc::no_such_file_or_directory ||
+      (!error && segments.empty())) {
+    offset = 0;
+    return 0;
+  }
+  std::uint64_t end = 0;
+  if (!error) {
+    std::uint64_t last = *segments.rbegin();
+    end = last + fs::file_size(dir / std::to_string(last), error);
+  }
+  if (error) {
+    std::cerr << "Could not read " << dir << ": " << error.message() << "\n";
+    return -1;
+  }
+  if (offset == end) {
+    return 0;
+  }
+  if (offset > end) {
+    offset = 0;
+  }
+  // The last segment that starts at or before offset, unless offset is past
+  // its end or no segment goes back that far.
+  auto next = segments.upper_bound(offset);
+  std::uint64_t start = next == segments.begin() ? *next : *std::prev(next);
+  if (start < offset && next != segments.end()) {
+    std::uint64_t size = fs::file_size(dir / std::to_string(start), error);
+    if (!error && offset >= start + size) {
+      start = *next;
+    }
+  }
+  offset = std::max(offset, start);
+
+  fs::path path = dir / std::to_string(start);
+  std::ifstream file(path, std::ios::binary);
+  file.seekg(offset - start);
+  bytes.resize(max_log_read);
+  file.read(bytes.data(), bytes.size());
+  bytes.resize(file.gcount());
+  if (bytes.empty()) {
+    std::cerr << "Could not read " << path << "\n";
+    return -1;
   }
   return 0;
 }

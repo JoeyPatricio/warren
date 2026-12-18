@@ -30,6 +30,8 @@ std::string unknown_script(const Scripts &scripts, const std::string &name);
 int send_wol(const char *mac_address);
 int store_output(const std::string &logs_dir, std::uint64_t job_id,
                  std::uint64_t offset, std::string_view bytes);
+int read_log(const std::string &logs_dir, std::uint64_t job_id,
+             std::uint64_t &offset, std::string &bytes);
 int clear_log(const std::string &logs_dir, std::uint64_t job_id);
 
 using Clock = std::chrono::steady_clock;
@@ -572,6 +574,32 @@ Writer handle_status(const std::string &payload, Server &server) {
   return reply;
 }
 
+Writer handle_logs(const std::string &payload, Server &server) {
+  Reader request(payload);
+  std::uint64_t id = request.get_u64();
+  std::uint64_t offset = request.get_u64();
+  if (!request.done() || id == 0) {
+    return respond(ReplyCode::BadRequest, "malformed Logs");
+  }
+  std::optional<std::vector<JobStatus>> jobs = read_jobs(server.db, id);
+  if (!jobs) {
+    return respond(ReplyCode::Failed, "could not read the job");
+  }
+  if (jobs->empty()) {
+    return respond(ReplyCode::NotFound, "no job " + std::to_string(id));
+  }
+  std::string bytes;
+  if (read_log(server.logs_dir, id, offset, bytes) < 0) {
+    return respond(ReplyCode::Failed, "could not read the job's log");
+  }
+  const std::string &state = jobs->front().state;
+  Writer reply = respond(ReplyCode::Ok);
+  reply.put_u64(offset);
+  reply.put_u8(state == "queued" || state == "running" ? 0 : 1);
+  reply.put_string(bytes);
+  return reply;
+}
+
 // Hutch drives one workstation, so a second Register is refused. The worker
 // retries, and gets in once Hutch notices the old connection is gone.
 Writer register_worker(const std::string &payload, Server &server, int fd,
@@ -669,6 +697,8 @@ std::optional<Writer> handle_request(const Frame &frame, Server &server, int fd,
     return handle_output(frame.payload, server, fd);
   case MessageType::Status:
     return handle_status(frame.payload, server);
+  case MessageType::Logs:
+    return handle_logs(frame.payload, server);
   case MessageType::Reply:
     if (fd == server.worker) {
       auto cancel = server.cancel_requests.find(frame.request_id);

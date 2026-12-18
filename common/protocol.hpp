@@ -37,6 +37,8 @@ enum class MessageType : std::uint8_t {
   Suspend,     // u8, 1 to skip the desk check. Sent by Hutch to the worker
   Sleep,       // empty. Ok body: u8, 1 if no worker was registered
   JobOutput,   // u64 job ID, u64 offset, string bytes. Sent by the worker
+  Logs,        // u64 job ID, u64 offset. Ok body: u64 start, u8 1 if the job
+               // finished, string bytes
 };
 
 enum class ReplyCode : std::uint8_t {

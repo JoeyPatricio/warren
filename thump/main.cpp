@@ -16,6 +16,7 @@ const Command commands[] = {
     {"submit", "Submit a job to be run", run_submit},
     {"ping", "Check that Hutch is reachable", run_ping},
     {"status", "Show recent jobs, or one job", run_status},
+    {"logs", "Show a job's output, -f to follow it", run_logs},
     {"cancel", "Cancel a queued or running job", run_cancel},
 };
 
