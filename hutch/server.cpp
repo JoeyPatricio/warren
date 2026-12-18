@@ -48,6 +48,8 @@ static_assert(lease_duration > worker_timeout,
 constexpr std::chrono::seconds wake_retry{60};
 // How long the worker sits idle before Hutch asks it to suspend.
 constexpr std::chrono::minutes idle_timeout{20};
+// A client whose unsent replies pass this has stopped reading.
+constexpr std::size_t max_outbox = 4 * max_payload;
 
 struct Client {
   std::string buffer;
@@ -56,6 +58,10 @@ struct Client {
   bool worker = false;
   // request_id of a Wake whose reply is held until a worker registers.
   std::optional<std::uint32_t> wake_request = std::nullopt;
+  // Frames the socket has not taken yet.
+  std::string outbox{};
+  // epoll watches EPOLLOUT while outbox has bytes.
+  bool watching_out = false;
 };
 
 // A Sleep whose reply waits for the worker's answer to Suspend.
@@ -137,21 +143,52 @@ Writer respond(ReplyCode code, std::string message = {}) {
   return reply;
 }
 
-// Returns false if the frame could not be sent. The caller closes the client.
-bool send_frame(int fd, MessageType type, std::uint32_t request_id,
-                const Writer &body) {
-  std::string frame = encode_frame(type, request_id, body.bytes);
-  // A partial send would leave half a frame on the stream.
-  ssize_t sent = send(fd, frame.data(), frame.size(), MSG_NOSIGNAL);
-  if (sent == static_cast<ssize_t>(frame.size())) {
+// Sends what the socket takes now and watches EPOLLOUT for the rest.
+// Returns false on a send error. The caller closes the client.
+bool flush(Server &server, int fd, Client &client) {
+  while (!client.outbox.empty()) {
+    ssize_t sent =
+        send(fd, client.outbox.data(), client.outbox.size(), MSG_NOSIGNAL);
+    if (sent < 0 && errno == EINTR) {
+      continue;
+    }
+    if (sent < 0 && errno == EAGAIN) {
+      break;
+    }
+    if (sent < 0) {
+      std::perror("send");
+      return false;
+    }
+    client.outbox.erase(0, sent);
+    // A client still taking a long reply has not timed out.
+    client.deadline = std::max(client.deadline, Clock::now() + client_timeout);
+  }
+  bool want_out = !client.outbox.empty();
+  if (want_out == client.watching_out) {
     return true;
   }
-  if (sent < 0) {
-    std::perror("send");
-  } else {
-    std::cerr << "Frame did not fit in the socket buffer\n";
+  epoll_event event{};
+  event.events = want_out ? EPOLLIN | EPOLLOUT : EPOLLIN;
+  event.data.fd = fd;
+  if (epoll_ctl(server.epoll, EPOLL_CTL_MOD, fd, &event) < 0) {
+    std::perror("epoll_ctl(EPOLL_CTL_MOD)");
+    return false;
   }
-  return false;
+  client.watching_out = want_out;
+  return true;
+}
+
+// Returns false on a send error or when the client stopped reading. The
+// caller closes the client.
+bool send_frame(Server &server, int fd, MessageType type,
+                std::uint32_t request_id, const Writer &body) {
+  Client &client = server.clients.at(fd);
+  client.outbox += encode_frame(type, request_id, body.bytes);
+  if (client.outbox.size() > max_outbox) {
+    std::cerr << "Client stopped reading its replies\n";
+    return false;
+  }
+  return flush(server, fd, client);
 }
 
 // While both queues have jobs, takes short_weight short jobs for each normal
@@ -191,7 +228,7 @@ void dispatch(Server &server) {
     request.put_u64(job->id);
     write_job(request, {JobKind::Command, job->cwd, job->args});
     std::uint32_t request_id = server.next_request_id++;
-    if (!send_frame(server.worker, MessageType::JobAssign, request_id,
+    if (!send_frame(server, server.worker, MessageType::JobAssign, request_id,
                     request)) {
       // The worker's connection is broken and closes on its next event.
       set_job_state(server.db, job->id, "queued");
@@ -362,7 +399,8 @@ void send_cancel(Server &server, std::int64_t job_id) {
   Writer request;
   request.put_u64(job_id);
   std::uint32_t request_id = server.next_request_id++;
-  if (send_frame(server.worker, MessageType::JobCancel, request_id, request)) {
+  if (send_frame(server, server.worker, MessageType::JobCancel, request_id,
+                 request)) {
     std::cout << "Asked the worker to stop job " << job_id << "\n";
     server.cancel_requests[request_id] = job_id;
   }
@@ -383,7 +421,8 @@ bool send_suspend(Server &server, bool skip_desk_check) {
   Writer request;
   request.put_u8(skip_desk_check ? 1 : 0);
   std::uint32_t request_id = server.next_request_id++;
-  if (!send_frame(server.worker, MessageType::Suspend, request_id, request)) {
+  if (!send_frame(server, server.worker, MessageType::Suspend, request_id,
+                  request)) {
     return false;
   }
   std::cout << "Asked the worker to suspend\n";
@@ -406,7 +445,7 @@ void answer_sleep(Server &server, ReplyCode code, const std::string &message) {
     reply.put_u8(0);
   }
   // A failed send needs no handling: thump's connection closes.
-  send_frame(sleep.fd, MessageType::Reply, sleep.request_id, reply);
+  send_frame(server, sleep.fd, MessageType::Reply, sleep.request_id, reply);
 }
 
 // Always releases the hold. Returns nullopt while the worker decides.
@@ -546,7 +585,8 @@ Writer register_worker(const std::string &payload, Server &server, int fd,
   woke.put_u8(0);
   for (auto &[waiter_fd, waiter] : server.clients) {
     if (waiter.wake_request) {
-      send_frame(waiter_fd, MessageType::Reply, *waiter.wake_request, woke);
+      send_frame(server, waiter_fd, MessageType::Reply, *waiter.wake_request,
+                 woke);
       waiter.wake_request.reset();
     }
   }
@@ -720,8 +760,8 @@ int read_client(Server &server, int fd, Client &client) {
       std::cerr << "Rejected client without a valid Hello\n";
       body = respond(ReplyCode::Unauthorized, "missing or wrong token");
     }
-    if ((body &&
-         !send_frame(fd, MessageType::Reply, frame.request_id, *body)) ||
+    if ((body && !send_frame(server, fd, MessageType::Reply, frame.request_id,
+                             *body)) ||
         !client.authenticated) {
       return close_client(server, fd);
     }
@@ -766,7 +806,7 @@ int on_timer(Server &server) {
     if (client.wake_request) {
       std::cerr << "Wake timed out\n";
       // The client is closed next, so a failed send needs no handling.
-      send_frame(fd, MessageType::Reply, *client.wake_request,
+      send_frame(server, fd, MessageType::Reply, *client.wake_request,
                  respond(ReplyCode::Failed,
                          "worker did not register within " +
                              std::to_string(wake_timeout.count()) + " s"));
@@ -862,7 +902,12 @@ int run_server(int listener, const char *token, const char *wol_addr,
       } else if (auto client = server.clients.find(fd);
                  client != server.clients.end()) {
         // A timer event in this batch may have expired the client.
-        result = read_client(server, fd, client->second);
+        std::uint32_t ready = events[i].events;
+        if ((ready & EPOLLOUT) && !flush(server, fd, client->second)) {
+          result = close_client(server, fd);
+        } else if (ready & ~EPOLLOUT) {
+          result = read_client(server, fd, client->second);
+        }
       }
       if (result < 0) {
         return -1;

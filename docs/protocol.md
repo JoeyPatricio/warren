@@ -10,7 +10,7 @@ u32 length | u8 version | u8 type | u32 request_id | payload
 
 Length excludes its own four bytes. Version is 1. Payloads can be up to 1 MiB. Integers are big-endian. A string starts with its u32 byte length, a string list with its u32 item count.
 
-Send Hello first. A missing Hello or wrong token gets Unauthorized, then Hutch disconnects. Hutch also disconnects on invalid length, version or type, or after 5 seconds without a complete frame (15 for registered workers).
+Send Hello first. A missing Hello or wrong token gets Unauthorized, then Hutch disconnects. Hutch also disconnects on invalid length, version or type, or after 5 seconds without a complete frame (15 for registered workers). The 5 seconds restart while a client is still reading a reply. A client with more than 4 MiB of unread replies is disconnected.
 
 Hutch and the worker number requests independently. Each Reply echoes the request ID and contains `u8 code, string message`, then the response body.
 
