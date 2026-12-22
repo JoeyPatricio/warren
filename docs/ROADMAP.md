@@ -1,12 +1,5 @@
-## Wake and suspend
+## Recovery and configuration
 
-- Idle detection for desktop and SSH sessions
-- Wake-on-LAN across repeated suspend cycles *
-- Job submission to a sleeping workstation
-
-## Installation and recovery
-
-- Fresh install on all three machines
 - Reboot recovery tests
 - Configurable timeouts, retry limits and listen addresses
 
