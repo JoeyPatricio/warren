@@ -1,3 +1,4 @@
+#include "server.hpp"
 #include "common/protocol.hpp"
 #include "queue.hpp"
 
@@ -18,15 +19,11 @@
 #include <sys/epoll.h>
 #include <sys/signalfd.h>
 #include <sys/socket.h>
-#include <sys/timerfd.h>
 #include <unistd.h>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
-using Scripts = std::map<std::string, std::vector<std::string>>;
-
-std::string unknown_script(const Scripts &scripts, const std::string &name);
 int send_wol(const char *mac_address);
 int store_output(const std::string &logs_dir, std::uint64_t job_id,
                  std::uint64_t offset, std::string_view bytes);
@@ -38,22 +35,8 @@ void delete_old_logs(sqlite3 *db, const std::string &logs_dir);
 using Clock = std::chrono::steady_clock;
 
 constexpr size_t max_clients = 64;
-// How long a client may go without completing a frame.
-constexpr std::chrono::seconds client_timeout{5};
 // Short jobs dispatched for each normal job while both queues have jobs.
 constexpr int short_weight = 3;
-// A worker is idle between heartbeats, so its limit lets two go missing.
-constexpr std::chrono::seconds worker_timeout{heartbeat_interval * 3};
-// How long running jobs stay running after the worker was last heard from.
-// Long enough for the worker to reconnect after a network drop.
-constexpr std::chrono::seconds lease_duration{60};
-static_assert(lease_duration > worker_timeout,
-              "a registered worker must not lose its lease");
-// How often Hutch sends wake packets again while something waits for a worker.
-// Covers a lost packet and one sent while the workstation was going down.
-constexpr std::chrono::seconds wake_retry{60};
-// How long the worker sits idle before Hutch asks it to suspend.
-constexpr std::chrono::minutes idle_timeout{20};
 // How often Hutch deletes old logs.
 constexpr std::chrono::hours log_cleanup_interval{24};
 // A client whose unsent replies pass this has stopped reading.
@@ -70,6 +53,10 @@ struct Client {
   std::string outbox{};
   // epoll watches EPOLLOUT while outbox has bytes.
   bool watching_out = false;
+
+  std::chrono::seconds timeout(const Settings &settings) const {
+    return worker ? settings.worker_timeout : settings.client_timeout;
+  }
 };
 
 // A Sleep whose reply waits for the worker's answer to Suspend.
@@ -88,12 +75,12 @@ struct Assignment {
 struct Server {
   int epoll;
   int listener;
-  int timer;
   std::string_view token;
   const char *wol_addr;
   sqlite3 *db;
   const Scripts &scripts;
   const std::string &logs_dir;
+  const Settings &settings;
   std::unordered_map<int, Client> clients;
   int worker = -1; // fd of the registered worker, -1 if none
   // Set from JobAssign until JobFinish. A Busy reply also sets it, since the
@@ -121,7 +108,6 @@ struct Server {
   // Kept in memory only, so a Hutch restart drops the hold.
   std::optional<std::uint64_t> held_since = std::nullopt;
   std::optional<SleepRequest> sleep_request = std::nullopt;
-  // The first cleanup runs the first time the timer fires.
   Clock::time_point next_log_cleanup = Clock::now();
 };
 
@@ -131,18 +117,6 @@ int watch(int epoll, int fd) {
   event.data.fd = fd;
   if (epoll_ctl(epoll, EPOLL_CTL_ADD, fd, &event) < 0) {
     std::perror("epoll_ctl(EPOLL_CTL_ADD)");
-    return -1;
-  }
-  return 0;
-}
-
-int arm_timer(int timer, Clock::duration delay) {
-  auto seconds = std::chrono::duration_cast<std::chrono::seconds>(delay);
-  itimerspec spec{};
-  spec.it_value.tv_sec = seconds.count();
-  spec.it_value.tv_nsec = std::chrono::nanoseconds(delay - seconds).count();
-  if (timerfd_settime(timer, 0, &spec, nullptr) < 0) {
-    std::perror("timerfd_settime");
     return -1;
   }
   return 0;
@@ -172,7 +146,8 @@ bool flush(Server &server, int fd, Client &client) {
     }
     client.outbox.erase(0, sent);
     // A client still taking a long reply has not timed out.
-    client.deadline = std::max(client.deadline, Clock::now() + client_timeout);
+    client.deadline = std::max(client.deadline,
+                               Clock::now() + client.timeout(server.settings));
   }
   bool want_out = !client.outbox.empty();
   if (want_out == client.watching_out) {
@@ -271,7 +246,7 @@ void wake_worker(Server &server) {
   if (send_wol(server.wol_addr) < 0) {
     std::cerr << "Could not wake the worker\n";
   }
-  server.next_wake = Clock::now() + wake_retry;
+  server.next_wake = Clock::now() + server.settings.wake_retry;
 }
 
 // Returns nullopt if there is no such job, or after printing a database error.
@@ -624,7 +599,7 @@ Writer register_worker(const std::string &payload, Server &server, int fd,
     return respond(ReplyCode::BadRequest, "malformed Register");
   }
   // Any other running job was lost when Hutch or the worker restarted.
-  if (reconcile_jobs(server.db, held) < 0) {
+  if (reconcile_jobs(server.db, held, server.settings.max_retries) < 0) {
     return respond(ReplyCode::Failed, "could not reconcile jobs");
   }
   // Jobs cancelled while the worker was away.
@@ -636,7 +611,7 @@ Writer register_worker(const std::string &payload, Server &server, int fd,
   std::cout << "Worker registered\n";
   server.worker = fd;
   client.worker = true;
-  // Waiters keep their wake_timeout deadline. Thump closes the connection
+  // Waiters keep their wake deadline. Thump closes the connection
   // after this reply, and a waiter whose send failed is closed at the deadline.
   Writer woke = respond(ReplyCode::Ok);
   woke.put_u8(0);
@@ -677,9 +652,9 @@ std::optional<Writer> handle_request(const Frame &frame, Server &server, int fd,
     if (send_wol(server.wol_addr) < 0) {
       return respond(ReplyCode::Failed, "could not send wake packet");
     }
-    server.next_wake = Clock::now() + wake_retry;
+    server.next_wake = Clock::now() + server.settings.wake_retry;
     client.wake_request = frame.request_id;
-    client.deadline = Clock::now() + wake_timeout;
+    client.deadline = Clock::now() + server.settings.wake_timeout;
     return std::nullopt;
   }
   case MessageType::Submit:
@@ -752,11 +727,8 @@ int accept_client(Server &server) {
     close(fd);
     return -1;
   }
-  if (server.clients.empty() && arm_timer(server.timer, client_timeout) < 0) {
-    close(fd);
-    return -1;
-  }
-  server.clients[fd] = Client{{}, Clock::now() + client_timeout, false};
+  server.clients[fd] =
+      Client{{}, Clock::now() + server.settings.client_timeout, false};
   if (server.clients.size() == max_clients) {
     if (epoll_ctl(server.epoll, EPOLL_CTL_DEL, server.listener, nullptr) < 0) {
       std::perror("epoll_ctl(EPOLL_CTL_DEL)");
@@ -829,14 +801,13 @@ int read_client(Server &server, int fd, Client &client) {
         !client.authenticated) {
       return close_client(server, fd);
     }
-    // A held Wake keeps the wake_timeout deadline handle_request set.
+    // A held Wake keeps the wake deadline handle_request set.
     if (!client.wake_request) {
-      client.deadline =
-          Clock::now() + (client.worker ? worker_timeout : client_timeout);
+      client.deadline = Clock::now() + client.timeout(server.settings);
     }
     // Heartbeats keep this going while the worker has nothing else to send.
     if (client.worker) {
-      server.lease_deadline = Clock::now() + lease_duration;
+      server.lease_deadline = Clock::now() + server.settings.lease_duration;
     }
     // After the reply, so the worker reads its Register reply before any
     // JobCancel or JobAssign. Trying on every frame also covers Submit and
@@ -847,22 +818,32 @@ int read_client(Server &server, int fd, Client &client) {
   }
 }
 
-int on_timer(Server &server) {
-  // Accepting a client can rearm the timer between epoll_wait and read.
-  std::uint64_t expirations;
-  if (read(server.timer, &expirations, sizeof(expirations)) < 0 &&
-      errno != EAGAIN) {
-    std::perror("read(timerfd)");
-    return -1;
+// Recompute the earliest deadline after each batch. A new request may be
+// due before any of the clients already waiting.
+int next_timeout(const Server &server) {
+  auto next = server.next_log_cleanup;
+  for (const auto &[fd, client] : server.clients) {
+    next = std::min(next, client.deadline);
   }
+  if (server.lease_deadline) {
+    next = std::min(next, *server.lease_deadline);
+  }
+  if (server.next_wake) {
+    next = std::min(next, *server.next_wake);
+  }
+  if (server.idle_since) {
+    next = std::min(next, *server.idle_since + server.settings.idle_timeout);
+  }
+  auto delay = std::max(next - Clock::now(), Clock::duration::zero());
+  return std::chrono::ceil<std::chrono::milliseconds>(delay).count();
+}
+
+int on_timer(Server &server) {
   Clock::time_point now = Clock::now();
-  Clock::time_point next = Clock::time_point::max();
   std::vector<int> expired;
   for (const auto &[fd, client] : server.clients) {
     if (client.deadline <= now) {
       expired.push_back(fd);
-    } else {
-      next = std::min(next, client.deadline);
     }
   }
   for (int fd : expired) {
@@ -870,10 +851,12 @@ int on_timer(Server &server) {
     if (client.wake_request) {
       std::cerr << "Wake timed out\n";
       // The client is closed next, so a failed send needs no handling.
-      send_frame(server, fd, MessageType::Reply, *client.wake_request,
-                 respond(ReplyCode::Failed,
-                         "worker did not register within " +
-                             std::to_string(wake_timeout.count()) + " s"));
+      send_frame(
+          server, fd, MessageType::Reply, *client.wake_request,
+          respond(ReplyCode::Failed,
+                  "worker did not register within " +
+                      std::to_string(server.settings.wake_timeout.count()) +
+                      " s"));
     } else {
       std::cerr << "Client timed out\n";
     }
@@ -884,37 +867,29 @@ int on_timer(Server &server) {
   if (server.lease_deadline && *server.lease_deadline <= now) {
     server.lease_deadline.reset();
     // Any database error is printed, and the jobs wait for the next Register.
-    reconcile_jobs(server.db, {});
+    reconcile_jobs(server.db, {}, server.settings.max_retries);
     wake_worker(server);
-  } else if (server.lease_deadline) {
-    next = std::min(next, *server.lease_deadline);
   }
   if (server.next_wake && *server.next_wake <= now) {
     server.next_wake.reset();
     wake_worker(server);
   }
-  // wake_worker may have set it again.
-  if (server.next_wake) {
-    next = std::min(next, *server.next_wake);
-  }
-  if (server.idle_since && *server.idle_since + idle_timeout <= now) {
+  if (server.idle_since &&
+      *server.idle_since + server.settings.idle_timeout <= now) {
     server.idle_since.reset();
     send_suspend(server, false);
-  } else if (server.idle_since) {
-    next = std::min(next, *server.idle_since + idle_timeout);
   }
   if (server.next_log_cleanup <= now) {
     delete_old_logs(server.db, server.logs_dir);
     server.next_log_cleanup = now + log_cleanup_interval;
   }
-  next = std::min(next, server.next_log_cleanup);
-  return arm_timer(server.timer, next - now);
+  return 0;
 }
 
 // The listener must be nonblocking.
 int run_server(int listener, const char *token, const char *wol_addr,
-               sqlite3 *db, const Scripts &scripts,
-               const std::string &logs_dir) {
+               sqlite3 *db, const Scripts &scripts, const std::string &logs_dir,
+               const Settings &settings) {
   sigset_t stop_signals;
   sigemptyset(&stop_signals);
   sigaddset(&stop_signals, SIGTERM);
@@ -928,31 +903,29 @@ int run_server(int listener, const char *token, const char *wol_addr,
     std::perror("signalfd");
     return -1;
   }
-  int timer = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
-  if (timer < 0) {
-    std::perror("timerfd_create");
-    return -1;
-  }
   int epoll = epoll_create1(EPOLL_CLOEXEC);
   if (epoll < 0) {
     std::perror("epoll_create1");
     return -1;
   }
-  if (watch(epoll, listener) < 0 || watch(epoll, timer) < 0 ||
-      watch(epoll, signals) < 0) {
+  if (watch(epoll, listener) < 0 || watch(epoll, signals) < 0) {
     return -1;
   }
-  Server server{epoll, listener, timer,    token, wol_addr,
-                db,    scripts,  logs_dir, {}};
+  Server server{epoll,   listener, token,    wol_addr, db,
+                scripts, logs_dir, settings, {}};
   // Jobs left running by the previous Hutch get a full lease, so the worker
   // can register and report them first.
-  server.lease_deadline = Clock::now() + lease_duration;
-  if (arm_timer(timer, lease_duration) < 0) {
-    return -1;
-  }
+  server.lease_deadline = Clock::now() + server.settings.lease_duration;
   epoll_event events[16];
   while (true) {
-    int count = epoll_wait(epoll, events, std::size(events), -1);
+    int timeout = next_timeout(server);
+    if (timeout == 0) {
+      if (on_timer(server) < 0) {
+        return -1;
+      }
+      continue;
+    }
+    int count = epoll_wait(epoll, events, std::size(events), timeout);
     if (count < 0) {
       if (errno == EINTR) {
         continue;
@@ -967,11 +940,8 @@ int run_server(int listener, const char *token, const char *wol_addr,
         return 0;
       } else if (fd == listener) {
         result = accept_client(server);
-      } else if (fd == timer) {
-        result = on_timer(server);
       } else if (auto client = server.clients.find(fd);
                  client != server.clients.end()) {
-        // A timer event in this batch may have expired the client.
         std::uint32_t ready = events[i].events;
         if ((ready & EPOLLOUT) && !flush(server, fd, client->second)) {
           result = close_client(server, fd);

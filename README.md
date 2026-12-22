@@ -21,6 +21,8 @@ cmake --build build
 
 `ctest --test-dir build` runs the tests on one machine. They need Python 3 and unprivileged user namespaces, and never suspend it.
 
+On x86-64 Arch Linux, run `tests/reboot.sh build /usr/lib/modules/$(uname -r)/vmlinuz` to test reboot recovery. It needs QEMU and `mkfs.ext4`. It boots both systemd services in one disposable VM, reboots mid-job and checks that the interrupted job runs again and the queued job finishes. The kernel needs built-in virtio PCI, virtio block and ext4 support.
+
 Generate one shared token with `openssl rand -hex 32`. Replace `<token>` and the example addresses below. Keep TCP port 7420 on a trusted network. Anyone with the token can run commands on the workstation.
 
 ### Raspberry Pi
@@ -33,6 +35,23 @@ printf 'kernel\tuname\t-r\n' > scripts
 sh deploy/install.sh hutch
 ```
 
+#### Hutch settings
+
+Add optional overrides to the Pi's `.env` before running the installer. For an existing installation, edit `/etc/warren/hutch.env` and run `sudo systemctl restart hutch`. Times are positive whole seconds.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `HUTCH_LISTEN_ADDR` | `0.0.0.0` | Local IPv4 address to bind on port 7420. The default accepts connections on all interfaces. |
+| `HUTCH_CLIENT_TIMEOUT` | 5 | Time a client can go without completing a frame or making progress reading a reply. |
+| `HUTCH_WORKER_TIMEOUT` | 15 | Time without a worker frame before Hutch disconnects it. Must exceed the 5-second heartbeat interval. |
+| `HUTCH_LEASE_SECONDS` | 60 | Time to keep running jobs after the last worker frame or a Hutch restart. Must exceed the worker timeout. |
+| `HUTCH_MAX_RETRIES` | 2 | Retries per lost job. Set to 0 to fail on the first loss. |
+| `HUTCH_WAKE_RETRY` | 60 | Interval between wake packets while waiting for a worker. |
+| `HUTCH_WAKE_TIMEOUT` | 120 | How long Hutch waits for a worker to register for `thump wake`. |
+| `HUTCH_IDLE_TIMEOUT` | 1200 | Time idle before Hutch requests suspend. |
+
+If you change `HUTCH_WAKE_TIMEOUT`, export the same value on the laptop so Thump waits long enough for Hutch's reply.
+
 ### Workstation
 
 Enable Wake-on-LAN in the BIOS and on the wired adapter. Use the Pi's LAN address. Install the worker as the user who will run jobs.
@@ -42,7 +61,7 @@ printf 'HUTCH_ADDR=192.168.1.2\nHUTCH_TOKEN=<token>\n' > .env
 sh deploy/install.sh worker
 ```
 
-The installer grants that user suspend permission through polkit. After 20 minutes without work, the worker suspends if logind reports all user sessions idle.
+The installer grants that user suspend permission through polkit. By default, after 20 minutes without work, the worker suspends if logind reports all user sessions idle.
 
 ### Laptop
 
@@ -60,7 +79,7 @@ thump logs 1
 
 ## Usage
 
-`thump submit <name>` runs a command saved in Hutch's `scripts` file, and `thump submit -- <command>` runs any other. If the workstation crashes during a job, Hutch runs it again up to twice.
+`thump submit <name>` runs a command saved in Hutch's `scripts` file, and `thump submit -- <command>` runs any other. If the workstation crashes during a job, Hutch retries it up to twice by default.
 
 `thump wake --hold` prevents idle suspend. `thump sleep` releases the hold and requests immediate suspend, even during an active desktop session. A running job blocks suspend.
 

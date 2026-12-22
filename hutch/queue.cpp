@@ -182,9 +182,6 @@ int set_job_state(sqlite3 *db, std::int64_t id, const char *state,
   return 0;
 }
 
-// A job lost this many times fails instead of going back to the queue.
-constexpr int max_retries = 2;
-
 int retry_job(sqlite3 *db, std::int64_t id) {
   sqlite3_stmt *handle = nullptr;
   int rc = sqlite3_prepare_v2(db,
@@ -207,7 +204,8 @@ int retry_job(sqlite3 *db, std::int64_t id) {
   return 0;
 }
 
-int reconcile_jobs(sqlite3 *db, const std::vector<std::uint64_t> &held) {
+int reconcile_jobs(sqlite3 *db, const std::vector<std::uint64_t> &held,
+                   int max_retries) {
   sqlite3_stmt *handle = nullptr;
   int rc = sqlite3_prepare_v2(db,
                               "SELECT ID, State = 'running', Retries FROM jobs "
@@ -221,13 +219,13 @@ int reconcile_jobs(sqlite3 *db, const std::vector<std::uint64_t> &held) {
   struct Unfinished {
     std::int64_t id;
     bool running;
-    int retries;
+    std::int64_t retries;
   };
   std::vector<Unfinished> jobs;
   for (; rc == SQLITE_ROW; rc = sqlite3_step(select.get())) {
     jobs.push_back({sqlite3_column_int64(select.get(), 0),
                     sqlite3_column_int(select.get(), 1) != 0,
-                    sqlite3_column_int(select.get(), 2)});
+                    sqlite3_column_int64(select.get(), 2)});
   }
   if (rc != SQLITE_DONE) {
     std::cerr << "Could not read unfinished jobs: " << sqlite3_errmsg(db)

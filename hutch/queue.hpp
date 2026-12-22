@@ -29,7 +29,8 @@ int set_job_state(sqlite3 *db, std::int64_t id, const char *state,
 // Marks the queued jobs in held running, since the worker has them. Every
 // running job not in held was lost: it is requeued, or fails once it has been
 // lost too often. Returns -1 after printing a database error.
-int reconcile_jobs(sqlite3 *db, const std::vector<std::uint64_t> &held);
+int reconcile_jobs(sqlite3 *db, const std::vector<std::uint64_t> &held,
+                   int max_retries);
 // Returns the job with this ID, or the 20 most recent jobs newest first if id
 // is 0. Returns nullopt after printing a database error.
 std::optional<std::vector<JobStatus>> read_jobs(sqlite3 *db, std::int64_t id);

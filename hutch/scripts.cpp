@@ -1,15 +1,14 @@
+#include "server.hpp"
+
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <fstream>
 #include <iostream>
-#include <map>
 #include <numeric>
 #include <optional>
 #include <string>
 #include <vector>
-
-using Scripts = std::map<std::string, std::vector<std::string>>;
 
 std::optional<Scripts> load_scripts(const char *path) {
   std::ifstream file(path);

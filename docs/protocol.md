@@ -1,6 +1,6 @@
 # Protocol v1
 
-Hutch listens on TCP port 7420. See [protocol.hpp](../common/protocol.hpp) for wire types.
+Hutch listens on TCP port 7420. See [protocol.hpp](../common/protocol.hpp) for wire types. The timeouts and retry limits below are [Hutch defaults](../README.md#hutch-settings).
 
 ## Frames
 

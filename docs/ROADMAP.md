@@ -1,8 +1,3 @@
-## Recovery and configuration
-
-- Reboot recovery tests
-- Configurable timeouts, retry limits and listen addresses
-
 ## Scripting and monitoring
 
 - `thump status --json`

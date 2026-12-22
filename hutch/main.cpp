@@ -1,10 +1,11 @@
-#include "common/protocol.hpp"
+#include "common/settings.hpp"
 #include "queue.hpp"
+#include "server.hpp"
 
+#include <arpa/inet.h>
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
-#include <map>
 #include <memory>
 #include <netinet/in.h>
 #include <optional>
@@ -12,14 +13,6 @@
 #include <string>
 #include <string_view>
 #include <sys/socket.h>
-#include <vector>
-
-using Scripts = std::map<std::string, std::vector<std::string>>;
-
-std::optional<Scripts> load_scripts(const char *path);
-int run_server(int listener, const char *token, const char *wol_addr,
-               sqlite3 *db, const Scripts &scripts,
-               const std::string &logs_dir);
 
 int main(int argc, char **argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--version") {
@@ -44,6 +37,30 @@ int main(int argc, char **argv) {
   const char *scripts_file = std::getenv("SCRIPTS_FILE");
   if (scripts_file == nullptr) {
     std::cerr << "SCRIPTS_FILE is not set\n";
+    return 1;
+  }
+  Settings settings;
+  if (!read_setting("HUTCH_CLIENT_TIMEOUT", settings.client_timeout) ||
+      !read_setting("HUTCH_WORKER_TIMEOUT", settings.worker_timeout) ||
+      !read_setting("HUTCH_LEASE_SECONDS", settings.lease_duration) ||
+      !read_setting("HUTCH_WAKE_RETRY", settings.wake_retry) ||
+      !read_setting("HUTCH_WAKE_TIMEOUT", settings.wake_timeout) ||
+      !read_setting("HUTCH_IDLE_TIMEOUT", settings.idle_timeout) ||
+      !read_setting("HUTCH_MAX_RETRIES", settings.max_retries, 0)) {
+    return 1;
+  }
+  if (settings.worker_timeout <= heartbeat_interval ||
+      settings.lease_duration <= settings.worker_timeout) {
+    std::cerr << "Require " << heartbeat_interval.count()
+              << " < HUTCH_WORKER_TIMEOUT < HUTCH_LEASE_SECONDS\n";
+    return 1;
+  }
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_port = htons(default_port);
+  const char *listen_addr = std::getenv("HUTCH_LISTEN_ADDR");
+  if (listen_addr && inet_pton(AF_INET, listen_addr, &address.sin_addr) != 1) {
+    std::cerr << "HUTCH_LISTEN_ADDR must be an IPv4 address\n";
     return 1;
   }
   std::optional<Scripts> scripts = load_scripts(scripts_file);
@@ -100,11 +117,7 @@ int main(int argc, char **argv) {
     std::perror("setsockopt(SO_REUSEADDR)");
     return 1;
   }
-  sockaddr_in serverAddress{};
-  serverAddress.sin_family = AF_INET;
-  serverAddress.sin_port = htons(default_port);
-  serverAddress.sin_addr.s_addr = INADDR_ANY;
-  if (bind(fd, (struct sockaddr *)&serverAddress, sizeof(serverAddress)) < 0) {
+  if (bind(fd, (struct sockaddr *)&address, sizeof(address)) < 0) {
     std::perror("bind");
     return 1;
   }
@@ -113,6 +126,8 @@ int main(int argc, char **argv) {
     return 1;
   }
   std::string logs_dir = std::string(state_dir) + "/logs";
-  return run_server(fd, token, wol_addr, db.get(), *scripts, logs_dir) == 0 ? 0
-                                                                            : 1;
+  return run_server(fd, token, wol_addr, db.get(), *scripts, logs_dir,
+                    settings) == 0
+             ? 0
+             : 1;
 }

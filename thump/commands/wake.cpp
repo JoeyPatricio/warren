@@ -1,5 +1,6 @@
 #include "../client.hpp"
 #include "commands.hpp"
+#include "common/settings.hpp"
 
 #include <iostream>
 #include <optional>
@@ -9,6 +10,10 @@ int run_wake(const Context &context, const Args &args) {
   bool hold = args.size() == 1 && args[0] == "--hold";
   if (args.size() > (hold ? 1 : 0)) {
     std::cerr << "Usage: thump wake [--hold]\n";
+    return 2;
+  }
+  auto wake_timeout = default_wake_timeout;
+  if (!read_setting("HUTCH_WAKE_TIMEOUT", wake_timeout)) {
     return 2;
   }
   Writer request;

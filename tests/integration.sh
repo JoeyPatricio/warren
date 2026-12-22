@@ -31,6 +31,9 @@ printf '#!/bin/sh\necho "[]"\n' >"$dir/bin/loginctl"
 chmod +x "$dir/bin/systemctl" "$dir/bin/loginctl"
 export PATH="$dir/bin:$PATH" HUTCH_ADDR=127.0.0.1 HUTCH_TOKEN=test
 
+export HUTCH_LISTEN_ADDR=127.0.0.1 HUTCH_WAKE_RETRY=1 HUTCH_WAKE_TIMEOUT=4
+unset HUTCH_CLIENT_TIMEOUT HUTCH_WORKER_TIMEOUT HUTCH_LEASE_SECONDS
+unset HUTCH_IDLE_TIMEOUT HUTCH_MAX_RETRIES
 : >"$dir/scripts"
 
 start_hutch() {
@@ -57,6 +60,8 @@ awake() { thump status | grep -q '^Workstation: awake'; }
 state() { thump status "$1" | awk '/^State/ { print $2 }'; }
 is() { [ "$(state "$1")" = "$2" ]; }
 ended() { case $(state "$1") in done | failed | cancelled) ;; *) false ;; esac; }
+suspended_twice() { [ "$(grep -cx suspend "$dir/systemctl")" -ge 2 ]; }
+second_wake() { [ "$(grep -c 'Wake requested' "$dir/hutch.log")" -ge 2 ]; }
 resent() { [ "$(grep -c 'Wake packets sent' "$dir/hutch.log")" -ge 2 ]; }
 has_output() { [ -n "$(thump logs "$1")" ]; }
 sum() { cksum | tr '\n' ' '; }
@@ -95,11 +100,18 @@ check() {
 
 start_hutch
 
+check "only listen on loopback" "$(HUTCH_ADDR=192.0.2.1 thump ping 2>/dev/null; echo $?)" "1"
+
 # Waking
 thump wake >"$dir/out" 2>&1 &
 waiter=$!
-wait_for 70 resent
+wait_for 3 resent
 check "wake sends its packets again" $? 0
+wait $waiter
+check "wake expires without a worker" "$(cat "$dir/out")" "Hutch: worker did not register within 4 s"
+thump wake >"$dir/out" 2>&1 &
+waiter=$!
+wait_for 2 second_wake
 start_worker
 wait $waiter
 check "wake waits for the worker" "$? $(cat "$dir/out")" "0 Worker is awake"
@@ -199,6 +211,24 @@ wait_for 10 grep -qx suspend "$dir/systemctl"
 check "the worker asks systemd to suspend" $? 0
 wait_for 10 awake
 check "the worker registers again afterwards" $? 0
+
+# A cold start loses the worker's in-memory state.
+id=$(thump submit -- sh -c 'echo run; sleep 100')
+wait_for 10 has_output "$id"
+queued=$(thump submit -- echo queued)
+stop $worker KILL
+stop $hutch KILL
+export HUTCH_MAX_RETRIES=0 HUTCH_IDLE_TIMEOUT=1
+export HUTCH_WORKER_TIMEOUT=7 HUTCH_LEASE_SECONDS=8
+start_hutch
+check "startup lease keeps the running job" "$(state "$id")" "running"
+wait_for 11 is "$id" failed
+check "zero retries fails the lost job when the lease expires" $? 0
+start_worker
+wait_for 10 ended "$queued"
+check "queued job survives both services stopping" "$(thump logs "$queued")" "queued"
+wait_for 5 suspended_twice
+check "configured idle timeout" $? 0
 
 stop $worker
 kill $hutch

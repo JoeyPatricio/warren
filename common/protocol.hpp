@@ -15,7 +15,7 @@ constexpr std::size_t max_payload = 1 << 20;
 constexpr std::chrono::seconds heartbeat_interval{5};
 // How long Hutch holds a Wake reply waiting for Register. Shared so Thump
 // waits longer than Hutch does.
-constexpr std::chrono::seconds wake_timeout{120};
+constexpr std::chrono::seconds default_wake_timeout{120};
 
 // These values go on the wire: append new ones, never renumber. A frame from a
 // newer release can hold a value not listed here.
