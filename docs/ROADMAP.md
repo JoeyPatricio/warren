@@ -1,15 +1,17 @@
 ## Everyday use
 
-- Reasons for waiting and failed jobs in `thump status`
-- Notifications when a job finishes or fails
+- Job status reasons
+- Job notifications
+- `thump wait <id>`
+- `thump submit --no-retry`
 - Awake and busy time history *
 
 ## Testing and releases
 
-- Integration test split into parallel parts
-- GitHub Actions build and tests
+- Parallel integration tests
+- GitHub Actions CI
 - 1.1 release
 
 ## Later releases
 
-- Graphical interface (stretch goal) *
+- Graphical interface *
