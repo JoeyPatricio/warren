@@ -1,5 +1,6 @@
 #include "../client.hpp"
 #include "commands.hpp"
+#include "common/settings.hpp"
 
 #include <iostream>
 #include <optional>
@@ -27,6 +28,7 @@ int run_submit(const Context &context, const Args &args) {
   size_t form = 0;
   std::string_view cwd;
   Queue queue = Queue::Normal;
+  int timeout = 0; // 0 for no limit
   while (form < args.size()) {
     if (args[form] == "--short") {
       queue = Queue::Short;
@@ -34,6 +36,9 @@ int run_submit(const Context &context, const Args &args) {
     } else if (args[form] == "--cwd" && form + 1 < args.size() &&
                !args[form + 1].empty() && args[form + 1][0] != '-') {
       cwd = args[form + 1];
+      form += 2;
+    } else if (args[form] == "--timeout" && form + 1 < args.size() &&
+               parse_int(args[form + 1], timeout)) {
       form += 2;
     } else {
       break;
@@ -47,15 +52,20 @@ int run_submit(const Context &context, const Args &args) {
   } else if (fields == 1 && !args[form].empty() && args[form][0] != '-') {
     job.kind = JobKind::Script;
   } else {
-    std::cerr << "Usage: thump submit [--short] [--cwd <dir>] <script>\n"
-                 "       thump submit [--short] [--cwd <dir>] -- <cmd> [args]\n"
-                 "       thump submit --list\n";
+    std::cerr << "Usage: thump submit [options] <script>\n"
+                 "       thump submit [options] -- <cmd> [args]\n"
+                 "       thump submit --list\n"
+                 "Options: --short, --cwd <dir>, --timeout <s>\n";
     return 2;
   }
   job.args.assign(args.begin() + form, args.end());
   Writer request;
   write_job(request, job);
   request.put_u8(static_cast<std::uint8_t>(queue));
+  // An older Hutch refuses this field, so send it only when it's needed.
+  if (timeout != 0) {
+    request.put_u32(timeout);
+  }
   std::optional<std::string> body = send_command(
       context.hutch_addr, context.token, MessageType::Submit, request.bytes);
   if (!body) {

@@ -3,6 +3,8 @@
 #include <csignal>
 #include <cstdio>
 #include <fcntl.h>
+#include <iostream>
+#include <poll.h>
 #include <string>
 // glibc 2.44's header lacks __BEGIN_DECLS, so C++ would mangle pidfd_open.
 extern "C" {
@@ -15,12 +17,17 @@ extern "C" {
 
 // The shell's code for a command that could not run.
 constexpr int cannot_run = 127;
+// The code timeout(1) uses.
+constexpr int timed_out_code = 124;
+// Time a job gets to clean up between SIGTERM and SIGKILL.
+constexpr std::chrono::seconds kill_grace{10};
 // Holds output while the worker reconnects. Once it is full, the job blocks on
 // its next write. The most an unprivileged user can ask for by default.
 constexpr int pipe_size = 1 << 20;
 constexpr std::size_t chunk_size = 64 * 1024;
 
-std::optional<RunningJob> start_job(std::uint64_t id, const JobSpec &job) {
+std::optional<RunningJob> start_job(std::uint64_t id, const JobSpec &job,
+                                    std::chrono::seconds timeout) {
   std::vector<char *> argv;
   for (const std::string &arg : job.args) {
     argv.push_back(const_cast<char *>(arg.c_str()));
@@ -73,12 +80,44 @@ std::optional<RunningJob> start_job(std::uint64_t id, const JobSpec &job) {
     close(output[0]);
     return std::nullopt;
   }
-  return RunningJob{id, pid, pidfd, output[0]};
+  RunningJob running{id, pid, pidfd, output[0]};
+  if (timeout.count() != 0) {
+    running.deadline = std::chrono::steady_clock::now() + timeout;
+  }
+  return running;
 }
 
-void stop_job(const RunningJob &job) {
+void stop_job(RunningJob &job) {
   // The job is not reaped yet, so its group ID still belongs to it.
   if (kill(-job.pid, SIGTERM) < 0) {
+    std::perror("kill");
+  }
+  // Hutch can ask again after a reconnect. That must not extend the grace.
+  if (!job.stopping) {
+    job.stopping = true;
+    job.deadline = std::chrono::steady_clock::now() + kill_grace;
+  }
+}
+
+void enforce_deadline(RunningJob &job) {
+  if (!job.deadline || std::chrono::steady_clock::now() < *job.deadline) {
+    return;
+  }
+  job.deadline.reset();
+  // An exited job waits to be reaped while the worker reconnects. It didn't
+  // time out.
+  pollfd exited{job.pidfd, POLLIN, 0};
+  if (poll(&exited, 1, 0) != 0) {
+    return;
+  }
+  if (!job.stopping) {
+    std::cout << "Job " << job.id << " reached its time limit\n";
+    job.timed_out = true;
+    stop_job(job);
+    return;
+  }
+  std::cout << "Killing job " << job.id << "\n";
+  if (kill(-job.pid, SIGKILL) < 0) {
     std::perror("kill");
   }
 }
@@ -119,6 +158,9 @@ std::uint8_t reap_job(const RunningJob &job) {
     // The pidfd was readable, so the job has exited. Report it as failed.
     std::perror("waitid");
     return 255;
+  }
+  if (job.timed_out) {
+    return timed_out_code;
   }
   return info.si_code == CLD_EXITED ? info.si_status : 128 + info.si_status;
 }

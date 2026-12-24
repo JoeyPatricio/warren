@@ -216,6 +216,10 @@ void dispatch(Server &server) {
     Writer request;
     request.put_u64(job->id);
     write_job(request, {JobKind::Command, job->cwd, job->args});
+    // An older worker refuses this field, so send it only when it's needed.
+    if (job->timeout != 0) {
+      request.put_u32(job->timeout);
+    }
     std::uint32_t request_id = server.next_request_id++;
     if (!send_frame(server, server.worker, MessageType::JobAssign, request_id,
                     request)) {
@@ -369,6 +373,7 @@ Writer handle_submit(const std::string &payload, Server &server) {
   Reader request(payload);
   JobSpec job = read_job(request);
   auto queue = static_cast<Queue>(request.get_u8());
+  std::uint32_t timeout = request.more() ? request.get_u32() : 0;
   if (!request.done() || (queue != Queue::Normal && queue != Queue::Short)) {
     return respond(ReplyCode::BadRequest, "malformed job");
   }
@@ -390,7 +395,8 @@ Writer handle_submit(const std::string &payload, Server &server) {
   }
   std::optional<std::int64_t> id =
       queue_job(server.db, "command",
-                queue == Queue::Short ? "short" : "normal", job.cwd, job.args);
+                queue == Queue::Short ? "short" : "normal", job.cwd, job.args,
+                timeout);
   if (!id) {
     return respond(ReplyCode::Failed, "could not queue job");
   }

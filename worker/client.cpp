@@ -1,6 +1,8 @@
 #include "client.hpp"
 
+#include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <iostream>
@@ -59,24 +61,27 @@ int connect_socket(const char *hutch_addr) {
     freeaddrinfo(addr);
     return -1;
   }
-  int connected = connect(fd, addr->ai_addr, addr->ai_addrlen);
-  freeaddrinfo(addr);
-  if (connected < 0) {
-    std::perror("connect");
-    close(fd);
-    return -1;
-  }
   // Keeps exchange from waiting forever if Hutch never answers the handshake.
   // run() only calls recv once poll says the socket is readable. The send
-  // limit keeps job output from blocking run() after the network drops.
+  // limit also covers connect, and keeps job output from blocking run() after
+  // the network drops. Job deadlines wait while any of these block.
   timeval timeout{10, 0};
   if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) < 0) {
     std::perror("setsockopt(SO_RCVTIMEO)");
     close(fd);
+    freeaddrinfo(addr);
     return -1;
   }
   if (setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) < 0) {
     std::perror("setsockopt(SO_SNDTIMEO)");
+    close(fd);
+    freeaddrinfo(addr);
+    return -1;
+  }
+  int connected = connect(fd, addr->ai_addr, addr->ai_addrlen);
+  freeaddrinfo(addr);
+  if (connected < 0) {
+    std::perror("connect");
     close(fd);
     return -1;
   }
@@ -185,11 +190,21 @@ void Connection::run(WorkerState &state) {
   pollfd fds[] = {
       {fd, POLLIN, 0}, {timer, POLLIN, 0}, {-1, POLLIN, 0}, {-1, POLLIN, 0}};
   while (true) {
+    int timeout = -1;
+    if (state.job) {
+      enforce_deadline(*state.job);
+      if (state.job->deadline) {
+        auto left = std::chrono::ceil<std::chrono::milliseconds>(
+            *state.job->deadline - std::chrono::steady_clock::now());
+        // The heartbeat timer wakes poll sooner than any longer wait.
+        timeout = std::clamp<std::int64_t>(left.count(), 0, 60'000);
+      }
+    }
     fds[2].fd = state.job ? state.job->pidfd : -1;
     fds[3].fd = state.job && state.unacked_output.size() < max_unacked_chunks
                     ? state.job->output
                     : -1;
-    if (poll(fds, std::size(fds), -1) < 0) {
+    if (poll(fds, std::size(fds), timeout) < 0) {
       if (errno == EINTR) {
         continue;
       }
@@ -402,6 +417,7 @@ int Connection::on_job_assign(const Frame &frame, WorkerState &state) {
   Reader request(frame.payload);
   std::uint64_t job_id = request.get_u64();
   JobSpec job = read_job(request);
+  std::chrono::seconds timeout(request.more() ? request.get_u32() : 0);
   if (!request.done() || job.kind != JobKind::Command || job.args.empty()) {
     return send_reply(frame.request_id,
                       {ReplyCode::BadRequest, "malformed job"});
@@ -411,7 +427,7 @@ int Connection::on_job_assign(const Frame &frame, WorkerState &state) {
         frame.request_id,
         {ReplyCode::Busy, "running job " + std::to_string(state.job->id)});
   }
-  state.job = start_job(job_id, job);
+  state.job = start_job(job_id, job, timeout);
   if (!state.job) {
     return send_reply(frame.request_id,
                       {ReplyCode::Failed, "could not start job"});

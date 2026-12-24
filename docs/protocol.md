@@ -23,12 +23,12 @@ Requests go to Hutch except JobAssign, JobCancel and Suspend, which go to the wo
 | Reply | 1 | See above | - |
 | Ping | 2 | - | - |
 | Wake | 3 | u8 hold, optional u32 timeout | u8 already registered |
-| Submit | 4 | job, u8 queue | u64 job ID |
+| Submit | 4 | job, u8 queue, optional u32 time limit | u64 job ID |
 | ListScripts | 5 | - | string list of names |
 | Hello | 6 | string token | - |
 | Register | 7 | u32 count, u64 job IDs | - |
 | Heartbeat | 8 | - | - |
-| JobAssign | 9 | u64 job ID, job | - |
+| JobAssign | 9 | u64 job ID, job, optional u32 time limit | - |
 | JobFinish | 10 | u64 job ID, u8 exit code | - |
 | Status | 11 | u64 job ID | u8 registered, u64 hold start, u32 count, statuses |
 | Cancel | 12 | u64 job ID | - |
@@ -68,7 +68,8 @@ States are `queued`, `running`, `done`, `failed` and `cancelled`. Timestamps use
 - The worker sends Heartbeat every 5 seconds. Each worker frame renews the 60-second lease. Hutch grants the same grace period on startup. When the lease expires, running jobs count as lost. Hutch requeues each job twice and fails it on the third loss.
 - The worker sends a job's stdout and stderr as JobOutput, before its JobFinish. The offset counts from the start of the job's output. After a reconnect the worker resends whatever Hutch hasn't acknowledged, and Hutch skips bytes it already stored. Hutch keeps at most the last 16 MiB of each job's output and clears it when the job is dispatched again or a week after it finished.
 - Logs returns up to 512 KiB of a job's output from the offset, and no bytes at the end of the log. Start is where the bytes begin. It's past the offset if Hutch didn't keep that output, and before it if the log was cleared for a retry. To follow a job, ask again from start plus the byte count until the job has finished and no bytes come back. A cancelled job counts as finished even while it shuts down.
-- Cancel marks a job `cancelled`. For running jobs, JobCancel sends SIGTERM to the process group. JobFinish records the exit code without changing that state. Cancel returns NotFound for unknown IDs and BadRequest for finished jobs. JobCancel returns NotFound if the job already exited.
+- Cancel marks a job `cancelled`. For running jobs, JobCancel sends SIGTERM to the process group, then SIGKILL if the job is still running 10 seconds later. JobFinish records the exit code without changing that state. Cancel returns NotFound for unknown IDs and BadRequest for finished jobs. JobCancel returns NotFound if the job already exited.
+- A time limit is in seconds, and 0 means none. The worker counts it from each start of the job, so a retry gets the full time. At the limit it stops the job like JobCancel does and reports exit code 124. While Hutch is unreachable, the worker can act up to about 30 seconds late.
 - Signal exits use 128 plus the signal number. Failed `chdir` or `exec` returns 127.
 
 ## Power

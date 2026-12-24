@@ -33,6 +33,10 @@ int main(int argc, char **argv) {
   }
   WorkerState state;
   for (;;) {
+    // run() does this while connected.
+    if (state.job) {
+      enforce_deadline(*state.job);
+    }
     // Scoped to one pass, so the socket closes before the retry.
     if (std::optional<Connection> connection =
             connect_to_hutch(hutch_addr, token, state)) {

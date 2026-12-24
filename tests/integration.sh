@@ -58,6 +58,7 @@ stop() {
 thump() { "$build/thump/thump" "$@"; }
 awake() { thump status | grep -q '^Workstation: awake'; }
 state() { thump status "$1" | awk '/^State/ { print $2 }'; }
+exit_code() { thump status "$1" | awk '/^Exit/ { print $2 }'; }
 is() { [ "$(state "$1")" = "$2" ]; }
 ended() { case $(state "$1") in done | failed | cancelled) ;; *) false ;; esac; }
 suspended_twice() { [ "$(grep -cx suspend "$dir/systemctl")" -ge 2 ]; }
@@ -137,6 +138,14 @@ check "a long log keeps its end" "$(sum <"$dir/out")" "$(seq 3000000 | tail -c "
 check "a long log says what is missing" "$(cat "$dir/err")" "[$((22888896 - size)) bytes not kept]"
 id=$(thump submit -- sh -c 'for i in 1 2 3; do echo $i; sleep 1; done')
 check "logs -f ends with the job" "$(thump logs "$id" -f | tr '\n' ' ')" "1 2 3 "
+
+# Time limits
+id=$(thump submit --timeout 1 -- sh -c 'trap "" TERM; echo started; sleep 100')
+wait_for 20 ended "$id"
+check "a job past its limit is killed" "$(thump logs "$id") $(state "$id") $(exit_code "$id")" "started failed 124"
+id=$(thump submit --timeout 100 -- sh -c 'exit 3')
+wait_for 10 ended "$id"
+check "a job within its limit keeps its exit code" "$(exit_code "$id")" "3"
 
 # JSON
 run printf %s "$(printf '"\\\n\377\303\251')"

@@ -24,12 +24,14 @@ enum class MessageType : std::uint8_t {
   Ping,        // empty
   Wake,        // u8, 1 to hold, then an optional u32 timeout in seconds, 0 to
                // not wait. Ok body: u8, 1 if a worker was already registered
-  Submit,      // JobSpec, then u8 Queue. Ok body: u64 job ID
+  Submit,      // JobSpec, u8 Queue, then an optional u32 time limit in
+               // seconds. Ok body: u64 job ID
   ListScripts, // empty. Ok body: string list of names
   Hello,       // string token. Must be the first frame on a connection
   Register,    // u32 count, u64 job IDs the worker holds. Sent after Hello
   Heartbeat,   // empty. Sent by the worker every heartbeat interval
-  JobAssign,   // u64 job ID, then JobSpec. Sent by Hutch to the worker
+  JobAssign,   // u64 job ID, JobSpec, then an optional u32 time limit in
+               // seconds. Sent by Hutch to the worker
   JobFinish,   // u64 job ID, u8 exit code. Sent by the worker
   Status,      // u64 job ID, 0 for recent jobs. Ok body: u8 awake, u64 hold
                // start, u32 count, statuses

@@ -81,6 +81,10 @@ thump logs 1
 
 `thump submit <name>` runs a command saved in Hutch's `scripts` file, and `thump submit -- <command>` runs any other. If the workstation crashes during a job, Hutch retries it up to twice by default.
 
+`thump submit --timeout <seconds>` limits how long a job can run. A job that reaches its limit fails with exit code 124. Time limits need the same or a newer release on Hutch and the worker.
+
+`thump cancel` and time limits send SIGTERM first, so a job can clean up. A job still running 10 seconds later is killed.
+
 `thump wake` waits for the workstation, for `--timeout <seconds>` if given. `--no-wait` sends one wake packet and returns.
 
 `thump wake --hold` prevents idle suspend. `thump sleep` releases the hold and requests immediate suspend, even during an active desktop session. A running job blocks suspend.

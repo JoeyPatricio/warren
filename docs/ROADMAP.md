@@ -1,6 +1,5 @@
 ## Scripting and monitoring
 
-- Job time limits with `thump submit --timeout`
 - Grafana metrics *
 
 ## Later releases

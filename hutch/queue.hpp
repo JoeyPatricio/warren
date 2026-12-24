@@ -13,6 +13,7 @@ struct QueuedJob {
   std::string kind; // "command" or "agent"
   std::string cwd;  // empty selects the worker's default directory
   std::vector<std::string> args;
+  std::uint32_t timeout; // seconds, 0 for no limit
 };
 
 int create_jobs_table(sqlite3 *db);
@@ -20,7 +21,8 @@ int create_jobs_table(sqlite3 *db);
 std::optional<std::int64_t> queue_job(sqlite3 *db, const char *kind,
                                       const char *queue,
                                       const std::string &cwd,
-                                      const std::vector<std::string> &job);
+                                      const std::vector<std::string> &job,
+                                      std::uint32_t timeout);
 // Returns the oldest queued job in queue ("short" or "normal"), or nullopt if
 // there is none or after printing a database error.
 std::optional<QueuedJob> next_queued_job(sqlite3 *db, const char *queue);
