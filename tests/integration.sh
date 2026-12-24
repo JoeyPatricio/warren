@@ -65,6 +65,7 @@ is() { [ "$(state "$1")" = "$2" ]; }
 ended() { case $(state "$1") in done | failed | cancelled) ;; *) false ;; esac; }
 suspended_twice() { [ "$(grep -cx suspend "$dir/systemctl")" -ge 2 ]; }
 woken_since() { [ "$(grep -c 'Wake requested' "$dir/hutch.log")" -gt "$1" ]; }
+asked_since() { [ "$(grep -c 'Asked the worker to suspend' "$dir/hutch.log")" -gt "$1" ]; }
 resent() { [ "$(grep -c 'Wake packets sent' "$dir/hutch.log")" -ge 2 ]; }
 has_output() { [ -n "$(thump logs "$1")" ]; }
 sum() { cksum | tr '\n' ' '; }
@@ -115,6 +116,8 @@ check "wake sends its packets again" $? 0
 wait $waiter
 check "wake expires without a worker" "$(cat "$dir/out")" "Hutch: worker did not register within 4 s"
 check "wake --timeout" "$(thump wake --timeout 1 2>&1)" "Hutch: worker did not register within 1 s"
+check "a failed wake says the hold stays" "$(thump wake --hold --timeout 1 2>&1)" "Hutch: worker did not register within 1 s, still held until thump sleep"
+thump sleep >/dev/null
 check "wake --no-wait" "$(thump wake --no-wait)" "Wake packet sent"
 wakes=$(grep -c 'Wake requested' "$dir/hutch.log")
 thump wake >"$dir/out" 2>&1 &
@@ -171,6 +174,11 @@ rm "$dir/gpu"
 id=$(thump submit --gpu -- true)
 wait_for 10 ended "$id"
 check "a failed GPU check fails the job" "$(state "$id")" "failed"
+mkfifo "$dir/gpu"
+id=$(thump submit --gpu -- true)
+wait_for 13 ended "$id"
+check "a hung GPU check doesn't lose the worker" "$(state "$id") $(grep -c 'Worker disconnected' "$dir/hutch.log")" "failed 0"
+rm "$dir/gpu"
 
 # JSON
 run printf %s "$(printf '"\\\n\377\303\251')"
@@ -190,6 +198,7 @@ run echo $(head -c 900000 /dev/zero | tr '\0' a | fold -w 100000)
 status=$(printf %016x "$id")
 check "a reader that starts late" "$(python3 client.py 11 "$status" 2 | cut -c 1-3)" "0 9"
 check "a reader slower than the timeout" "$(python3 client.py 11 "$status" 0 100000 | cut -c 1-3)" "0 9"
+check "a job too big to assign is refused" "$(thump submit -- true $(head -c 1048400 /dev/zero | tr '\0' a | fold -w 100000) 2>&1)" "Hutch: job is larger than 1048448 bytes"
 
 # Messages from a newer release
 check "an unknown message type gets an answer" "$(python3 client.py 200 '' | cut -c 1)" "1"
@@ -240,6 +249,7 @@ run echo old
 old=$id
 run echo new
 sql "UPDATE jobs SET FinishedAt = strftime('%s', 'now') - 604860 WHERE ID = $old"
+touch "$logs/lost+found"
 stop $hutch
 start_hutch
 wait_for 10 grep -q "Deleted the old log of job $old" "$dir/hutch.log"
@@ -270,6 +280,22 @@ wait_for 10 ended "$queued"
 check "queued job survives both services stopping" "$(thump logs "$queued")" "queued"
 wait_for 5 suspended_twice
 check "configured idle timeout" $? 0
+
+# The worker is still deciding on an idle suspend when the wake arrives.
+printf '#!/bin/sh\nsleep 2\necho "[]"\n' >"$dir/bin/loginctl"
+suspends=$(grep -c 'Asked the worker to suspend' "$dir/hutch.log")
+wait_for 10 asked_since "$suspends"
+check "wake --hold waits out a suspend" "$(thump wake --hold --timeout 20 | tr '\n' ' ')" "Worker is awake Held awake until thump sleep "
+
+id=$(thump submit -- sleep 100)
+wait_for 10 is "$id" running
+kill -STOP $worker
+wait_for 15 is "$id" failed
+kill -CONT $worker
+wait_for 15 is "$id" running
+check "a job the worker kept is running again" $? 0
+thump cancel "$id"
+check "and can be cancelled" "$? $(state "$id")" "0 cancelled"
 
 stop $worker
 kill $hutch

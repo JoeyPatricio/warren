@@ -40,6 +40,9 @@ constexpr int short_weight = 3;
 // How long Hutch waits to offer jobs that need the GPU after the worker found
 // it in use.
 constexpr std::chrono::seconds gpu_retry_interval{30};
+// Room for what JobAssign and Status replies add to a job, so every queued job
+// fits in both.
+constexpr std::size_t max_job_size = max_payload - 128;
 // How often Hutch deletes old logs.
 constexpr std::chrono::hours log_cleanup_interval{24};
 // A client whose unsent replies pass this has stopped reading.
@@ -50,7 +53,8 @@ struct Client {
   Clock::time_point deadline;
   bool authenticated = false;
   bool worker = false;
-  // request_id of a Wake whose reply is held until a worker registers.
+  // request_id of a Wake whose reply is held until a worker registers or
+  // refuses to suspend.
   std::optional<std::uint32_t> wake_request = std::nullopt;
   std::chrono::seconds wake_timeout{};
   // Frames the socket has not taken yet.
@@ -405,6 +409,13 @@ Writer handle_submit(const std::string &payload, Server &server) {
   } else if (job.args.empty() || job.args[0].empty()) {
     return respond(ReplyCode::BadRequest, "no command to run");
   }
+  Writer resolved;
+  write_job(resolved, job);
+  if (resolved.bytes.size() > max_job_size) {
+    return respond(ReplyCode::BadRequest, "job is larger than " +
+                                              std::to_string(max_job_size) +
+                                              " bytes");
+  }
   std::optional<std::int64_t> id =
       queue_job(server.db, queue == Queue::Short ? "short" : "normal", job.cwd,
                 job.args, timeout, gpu);
@@ -503,6 +514,25 @@ std::optional<Writer> handle_sleep(const Frame &frame, Server &server, int fd) {
   return std::nullopt;
 }
 
+// Answers every waiting Wake. The waiters keep their wake deadline. Thump
+// closes the connection after this reply, and a waiter whose send failed is
+// closed at the deadline.
+void answer_wakes(Server &server, bool already_awake) {
+  Writer reply = respond(ReplyCode::Ok);
+  reply.put_u8(already_awake ? 1 : 0);
+  for (auto &[fd, client] : server.clients) {
+    if (client.wake_request) {
+      send_frame(server, fd, MessageType::Reply, *client.wake_request, reply);
+      client.wake_request.reset();
+    }
+  }
+}
+
+// Follows the error of a failed Wake, since the hold outlives it.
+std::string hold_note(const Server &server) {
+  return server.held_since ? ", still held until thump sleep" : "";
+}
+
 // The worker's reply to Suspend. After Ok the worker disconnects, and
 // close_client clears suspend_request.
 void suspend_replied(const Frame &frame, Server &server) {
@@ -516,6 +546,7 @@ void suspend_replied(const Frame &frame, Server &server) {
   std::cout << "Worker refused to suspend: " << reply.message << "\n";
   server.suspend_request.reset();
   answer_sleep(server, ReplyCode::Busy, reply.message);
+  answer_wakes(server, true);
 }
 
 void send_cancels(Server &server) {
@@ -635,22 +666,12 @@ Writer register_worker(const std::string &payload, Server &server, int fd,
   std::cout << "Worker registered\n";
   server.worker = fd;
   client.worker = true;
-  // Waiters keep their wake deadline. Thump closes the connection
-  // after this reply, and a waiter whose send failed is closed at the deadline.
-  Writer woke = respond(ReplyCode::Ok);
-  woke.put_u8(0);
-  for (auto &[waiter_fd, waiter] : server.clients) {
-    if (waiter.wake_request) {
-      send_frame(server, waiter_fd, MessageType::Reply, *waiter.wake_request,
-                 woke);
-      waiter.wake_request.reset();
-    }
-  }
+  answer_wakes(server, false);
   return respond(ReplyCode::Ok);
 }
 
 // Returns nullopt when there is no reply to send yet: a Wake held until a
-// worker registers, or a Reply from the worker.
+// worker registers or refuses to suspend, or a Reply from the worker.
 std::optional<Writer> handle_request(const Frame &frame, Server &server, int fd,
                                      Client &client) {
   switch (frame.type) {
@@ -672,13 +693,17 @@ std::optional<Writer> handle_request(const Frame &frame, Server &server, int fd,
       std::cout << "Holding the worker awake\n";
       server.held_since = std::time(nullptr);
     }
-    if (server.worker >= 0) {
+    // track_idle starts the idle time again after this frame.
+    server.idle_since.reset();
+    // A worker asked to suspend may be about to go, so wait for its answer.
+    if (server.worker >= 0 && !server.suspend_request) {
       Writer reply = respond(ReplyCode::Ok);
       reply.put_u8(1);
       return reply;
     }
     if (send_wol(server.wol_addr) < 0) {
-      return respond(ReplyCode::Failed, "could not send wake packet");
+      return respond(ReplyCode::Failed,
+                     "could not send wake packet" + hold_note(server));
     }
     if (timeout.count() == 0) {
       Writer reply = respond(ReplyCode::Ok);
@@ -889,7 +914,7 @@ int on_timer(Server &server) {
                  respond(ReplyCode::Failed,
                          "worker did not register within " +
                              std::to_string(client.wake_timeout.count()) +
-                             " s"));
+                             " s" + hold_note(server)));
     } else {
       std::cerr << "Client timed out\n";
     }

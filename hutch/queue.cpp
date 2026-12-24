@@ -224,7 +224,8 @@ int reconcile_jobs(sqlite3 *db, const std::vector<std::uint64_t> &held,
   sqlite3_stmt *handle = nullptr;
   int rc = sqlite3_prepare_v2(db,
                               "SELECT ID, State = 'running', Retries FROM jobs "
-                              "WHERE State IN ('queued', 'running');",
+                              "WHERE State IN ('queued', 'running', 'failed') "
+                              "AND ExitCode IS NULL;",
                               -1, &handle, nullptr);
   std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> select(
       handle, sqlite3_finalize);
@@ -251,7 +252,7 @@ int reconcile_jobs(sqlite3 *db, const std::vector<std::uint64_t> &held,
     bool is_held = std::find(held.begin(), held.end(),
                              static_cast<std::uint64_t>(job.id)) != held.end();
     if (is_held && !job.running) {
-      // Requeued when its lease expired, but the worker kept it.
+      // Requeued or failed when its lease expired, but the worker kept it.
       if (set_job_state(db, job.id, "running") < 0) {
         return -1;
       }

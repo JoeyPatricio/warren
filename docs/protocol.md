@@ -57,15 +57,15 @@ status  = u64 ID, string state, job, u64 queued, u64 started, u64 finished,
           u8 has_exit_code, u8 exit_code
 ```
 
-Command (1) takes an executable and arguments. Kind 2 is unused and reserved. Hutch resolves Script (3) by name to a Command before queueing. Empty `cwd` selects the worker's default directory.
+Command (1) takes an executable and arguments. Kind 2 is unused and reserved. Hutch resolves Script (3) by name to a Command before queueing. Empty `cwd` selects the worker's default directory. Hutch refuses jobs larger than 1 MiB minus 128 bytes, so they fit in JobAssign and Status replies.
 
 States are `queued`, `running`, `done`, `failed` and `cancelled`. Timestamps use Unix seconds or 0 if unset. Status ID 0 returns the 20 most recent jobs, newest first, limiting each argument list to 100 bytes including NUL separators. A specific ID returns the full job or NotFound.
 
 ## Dispatch and recovery
 
 - The worker runs one job at a time. When both queues have work, Hutch dispatches three Short (2) jobs per Normal (1) job. On Busy, Hutch requeues the assignment and waits for JobFinish.
-- For a job that needs the GPU, the worker checks that at least 80% of the first GPU's memory is free. If not, it answers GpuBusy. Hutch requeues the job, which doesn't count as a loss, and dispatches only jobs that don't need the GPU for 30 seconds. If the worker can't check, it answers Failed and the job fails.
-- Only one worker can register. Register lists running jobs and unacknowledged completions. Hutch restores listed jobs to `running` if requeued and treats other running jobs as lost.
+- For a job that needs the GPU, the worker checks that at least 80% of the first GPU's memory is free. If not, it answers GpuBusy. Hutch requeues the job, which doesn't count as a loss, and dispatches only jobs that don't need the GPU for 30 seconds. If the worker can't check within 8 seconds, it answers Failed and the job fails.
+- Only one worker can register. Register lists running jobs and unacknowledged completions. Hutch restores listed jobs to `running` if they were requeued or failed as lost, and treats other running jobs as lost.
 - The worker sends Heartbeat every 5 seconds. Each worker frame renews the 60-second lease. Hutch grants the same grace period on startup. When the lease expires, running jobs count as lost. Hutch requeues each job twice and fails it on the third loss.
 - The worker sends a job's stdout and stderr as JobOutput, before its JobFinish. The offset counts from the start of the job's output. After a reconnect the worker resends whatever Hutch hasn't acknowledged, and Hutch skips bytes it already stored. Hutch keeps at most the last 16 MiB of each job's output and clears it when the job is dispatched again or a week after it finished.
 - Logs returns up to 512 KiB of a job's output from the offset, and no bytes at the end of the log. Start is where the bytes begin. It's past the offset if Hutch didn't keep that output, and before it if the log was cleared for a retry. To follow a job, ask again from start plus the byte count until the job has finished and no bytes come back. A cancelled job counts as finished even while it shuts down.
@@ -75,8 +75,8 @@ States are `queued`, `running`, `done`, `failed` and `cancelled`. Timestamps use
 
 ## Power
 
-Wake sends a magic packet if the worker is offline, sends it again after 60 seconds and waits up to 120 seconds for Register before returning Failed. The optional timeout replaces the 120 seconds. With a timeout of 0, Hutch sends one packet and replies at once. Queued jobs trigger separate wake attempts on submission, requeue or disconnect, then every 60 seconds while offline.
+Wake sends a magic packet if the worker is offline, sends it again after 60 seconds and waits up to 120 seconds for Register before returning Failed. The optional timeout replaces the 120 seconds. With a timeout of 0, Hutch sends one packet and replies at once. If the worker is deciding on a Suspend, Wake does the same, and also returns once the worker refuses. Wake restarts the idle time. Queued jobs trigger separate wake attempts on submission, requeue or disconnect, then every 60 seconds while offline.
 
-A hold blocks idle suspend until Sleep or a Hutch restart. Sleep releases the hold even if busy. Hutch returns Ok if the worker is offline and Busy during a job or pending suspend, or while a job waits for the GPU. Otherwise, Hutch requests Suspend without a session check and forwards the result.
+A hold blocks idle suspend until Sleep or a Hutch restart, even if its Wake failed. Sleep releases the hold even if busy. Hutch returns Ok if the worker is offline and Busy during a job or pending suspend, or while a job waits for the GPU. Otherwise, Hutch requests Suspend without a session check and forwards the result.
 
 After 20 minutes with no running or queued jobs, Hutch sends Suspend and pauses dispatch until the reply. Running jobs and unacknowledged completions always cause Busy. For idle suspend, active logind sessions also cause Busy. Hutch retries idle suspend after another 20 minutes. On Ok, the worker disconnects, suspends and registers again after resume.

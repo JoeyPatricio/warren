@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <charconv>
 #include <cstdint>
 #include <cstring>
 #include <ctime>
@@ -31,13 +32,19 @@ constexpr std::size_t max_log_read = 512 * 1024;
 constexpr std::uint64_t log_retention = 7 * 24 * 60 * 60;
 
 // Job directories are named after the job's ID, and their segments after an
-// offset.
+// offset. Skips any other file.
 std::set<std::uint64_t> list_numbers(const fs::path &dir,
                                      std::error_code &error) {
   std::set<std::uint64_t> numbers;
   for (fs::directory_iterator file(dir, error), end; !error && file != end;
        file.increment(error)) {
-    numbers.insert(std::stoull(file->path().filename().string()));
+    std::string name = file->path().filename().string();
+    const char *last = name.data() + name.size();
+    std::uint64_t number = 0;
+    auto result = std::from_chars(name.data(), last, number);
+    if (result.ec == std::errc{} && result.ptr == last) {
+      numbers.insert(number);
+    }
   }
   return numbers;
 }

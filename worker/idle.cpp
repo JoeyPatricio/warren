@@ -29,9 +29,10 @@ std::chrono::nanoseconds time_asleep() {
 }
 
 // Runs command in a shell and returns what it printed, or nullopt after
-// printing why it failed.
+// printing why it failed. The event loop waits meanwhile, so the 9 seconds this
+// can take plus a heartbeat interval must stay under Hutch's worker timeout.
 std::optional<std::string> read_command(const char *command) {
-  FILE *out = popen(command, "r");
+  FILE *out = popen((std::string("timeout -k 1 8 ") + command).c_str(), "r");
   if (out == nullptr) {
     std::perror("popen");
     return std::nullopt;

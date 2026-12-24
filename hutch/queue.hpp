@@ -29,9 +29,10 @@ std::optional<QueuedJob> next_queued_job(sqlite3 *db, const char *queue,
                                          bool skip_gpu = false);
 int set_job_state(sqlite3 *db, std::int64_t id, const char *state,
                   std::optional<std::uint8_t> exit_code = std::nullopt);
-// Marks the queued jobs in held running, since the worker has them. Every
-// running job not in held was lost: it is requeued, or fails once it has been
-// lost too often. Returns -1 after printing a database error.
+// Marks the jobs in held running if they were requeued or failed as lost, since
+// the worker has them. Every running job not in held was lost: it is requeued,
+// or fails once it has been lost too often. Returns -1 after printing a
+// database error.
 int reconcile_jobs(sqlite3 *db, const std::vector<std::uint64_t> &held,
                    int max_retries);
 // Returns the job with this ID, or the 20 most recent jobs newest first if id
