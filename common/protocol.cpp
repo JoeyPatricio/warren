@@ -29,6 +29,7 @@ bool known_code(std::uint8_t value) {
   case ReplyCode::Failed:
   case ReplyCode::Unauthorized:
   case ReplyCode::Busy:
+  case ReplyCode::GpuBusy:
     return true;
   }
   return false;

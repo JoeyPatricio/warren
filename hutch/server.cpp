@@ -37,6 +37,9 @@ using Clock = std::chrono::steady_clock;
 constexpr size_t max_clients = 64;
 // Short jobs dispatched for each normal job while both queues have jobs.
 constexpr int short_weight = 3;
+// How long Hutch waits to offer jobs that need the GPU after the worker found
+// it in use.
+constexpr std::chrono::seconds gpu_retry_interval{30};
 // How often Hutch deletes old logs.
 constexpr std::chrono::hours log_cleanup_interval{24};
 // A client whose unsent replies pass this has stopped reading.
@@ -101,6 +104,8 @@ struct Server {
   std::optional<Clock::time_point> lease_deadline = std::nullopt;
   // When wake_worker runs again, set while something waits for a worker.
   std::optional<Clock::time_point> next_wake = std::nullopt;
+  // When to offer jobs that need the GPU again, set while one waits for it.
+  std::optional<Clock::time_point> gpu_retry = std::nullopt;
   // When the worker last became idle, unset while it is not.
   std::optional<Clock::time_point> idle_since = std::nullopt;
   // Set from Suspend until the worker refuses or disconnects.
@@ -179,11 +184,13 @@ bool send_frame(Server &server, int fd, MessageType type,
 }
 
 // While both queues have jobs, takes short_weight short jobs for each normal
-// one. A pick counts even if the worker answers Busy, which only happens just
-// after it registers.
+// one. A pick counts even if the worker answers Busy or GpuBusy.
 std::optional<QueuedJob> pick_next_job(Server &server) {
-  std::optional<QueuedJob> short_job = next_queued_job(server.db, "short");
-  std::optional<QueuedJob> normal_job = next_queued_job(server.db, "normal");
+  bool skip_gpu = server.gpu_retry.has_value();
+  std::optional<QueuedJob> short_job =
+      next_queued_job(server.db, "short", skip_gpu);
+  std::optional<QueuedJob> normal_job =
+      next_queued_job(server.db, "normal", skip_gpu);
   if (short_job && (!normal_job || server.short_streak < short_weight)) {
     if (normal_job) {
       ++server.short_streak;
@@ -199,6 +206,10 @@ void dispatch(Server &server) {
   if (server.worker < 0 || server.worker_busy || server.assignment ||
       server.suspend_request) {
     return;
+  }
+  // The worker's heartbeats call this often enough to need no timer.
+  if (server.gpu_retry && *server.gpu_retry <= Clock::now()) {
+    server.gpu_retry.reset();
   }
   while (std::optional<QueuedJob> job = pick_next_job(server)) {
     // Submit refuses agent jobs, but an older Hutch may have queued one.
@@ -216,9 +227,12 @@ void dispatch(Server &server) {
     Writer request;
     request.put_u64(job->id);
     write_job(request, {JobKind::Command, job->cwd, job->args});
-    // An older worker refuses this field, so send it only when it's needed.
-    if (job->timeout != 0) {
+    // An older worker refuses these fields, so send them only when needed.
+    if (job->timeout != 0 || job->gpu) {
       request.put_u32(job->timeout);
+    }
+    if (job->gpu) {
+      request.put_u8(1);
     }
     std::uint32_t request_id = server.next_request_id++;
     if (!send_frame(server, server.worker, MessageType::JobAssign, request_id,
@@ -283,6 +297,15 @@ void assignment_replied(const Frame &frame, Server &server) {
     if (reply.code == ReplyCode::Busy && !cancelled) {
       std::cout << "Worker is busy, requeued job " << job_id << "\n";
       set_job_state(server.db, job_id, "queued");
+    }
+    return;
+  }
+  if (reader.ok() && reply.code == ReplyCode::GpuBusy) {
+    server.worker_busy = false;
+    if (!cancelled) {
+      std::cout << "The GPU is in use, requeued job " << job_id << "\n";
+      set_job_state(server.db, job_id, "queued");
+      server.gpu_retry = Clock::now() + gpu_retry_interval;
     }
     return;
   }
@@ -374,6 +397,7 @@ Writer handle_submit(const std::string &payload, Server &server) {
   JobSpec job = read_job(request);
   auto queue = static_cast<Queue>(request.get_u8());
   std::uint32_t timeout = request.more() ? request.get_u32() : 0;
+  bool gpu = request.more() && request.get_u8() != 0;
   if (!request.done() || (queue != Queue::Normal && queue != Queue::Short)) {
     return respond(ReplyCode::BadRequest, "malformed job");
   }
@@ -393,10 +417,9 @@ Writer handle_submit(const std::string &payload, Server &server) {
   } else if (job.args.empty() || job.args[0].empty()) {
     return respond(ReplyCode::BadRequest, "no command to run");
   }
-  std::optional<std::int64_t> id =
-      queue_job(server.db, "command",
-                queue == Queue::Short ? "short" : "normal", job.cwd, job.args,
-                timeout);
+  std::optional<std::int64_t> id = queue_job(
+      server.db, "command", queue == Queue::Short ? "short" : "normal", job.cwd,
+      job.args, timeout, gpu);
   if (!id) {
     return respond(ReplyCode::Failed, "could not queue job");
   }
@@ -419,10 +442,11 @@ void send_cancel(Server &server, std::int64_t job_id) {
   }
 }
 
-// After dispatch, an idle worker means both queues are empty.
+// After dispatch, an idle worker means both queues are empty, or hold only jobs
+// waiting for the GPU. Those keep it awake, since Hutch would wake it again.
 void track_idle(Server &server) {
   if (server.worker < 0 || server.worker_busy || server.assignment ||
-      server.suspend_request || server.held_since) {
+      server.suspend_request || server.held_since || server.gpu_retry) {
     server.idle_since.reset();
   } else if (!server.idle_since) {
     server.idle_since = Clock::now();
@@ -474,9 +498,12 @@ std::optional<Writer> handle_sleep(const Frame &frame, Server &server, int fd) {
     reply.put_u8(1);
     return reply;
   }
-  // After dispatch, jobs are queued only while one runs.
+  // After dispatch, jobs are queued only while one runs or the GPU is in use.
   if (server.worker_busy || server.assignment) {
     return respond(ReplyCode::Busy, "a job is running" + released);
+  }
+  if (server.gpu_retry) {
+    return respond(ReplyCode::Busy, "a job is waiting for the GPU" + released);
   }
   if (server.suspend_request) {
     return respond(ReplyCode::Busy, "a suspend is already in progress");
@@ -532,6 +559,8 @@ Writer handle_cancel(const std::string &payload, Server &server) {
     return respond(ReplyCode::Failed, "could not cancel the job");
   }
   std::cout << "Cancelled job " << id << "\n";
+  // It may have been the only job waiting. The next dispatch finds any others.
+  server.gpu_retry.reset();
   // Without a worker, its next Register lists the job if it still runs it.
   if (state == "running" && server.worker >= 0) {
     server.cancels_to_send.push_back(id);

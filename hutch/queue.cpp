@@ -29,6 +29,8 @@ int create_jobs_table(sqlite3 *db) {
       "CHECK (Queue IN ('short', 'normal'));",
       // Seconds the job may run, 0 for no limit.
       "ALTER TABLE jobs ADD COLUMN Timeout INTEGER NOT NULL DEFAULT 0;",
+      // 1 if the job needs a free GPU.
+      "ALTER TABLE jobs ADD COLUMN Gpu INTEGER NOT NULL DEFAULT 0;",
   };
   sqlite3_stmt *handle = nullptr;
   int rc = sqlite3_prepare_v2(db, "PRAGMA user_version;", -1, &handle, nullptr);
@@ -64,7 +66,7 @@ int create_jobs_table(sqlite3 *db) {
 std::optional<std::int64_t> queue_job(sqlite3 *db, const char *kind,
                                       const char *queue, const std::string &cwd,
                                       const std::vector<std::string> &job,
-                                      std::uint32_t timeout) {
+                                      std::uint32_t timeout, bool gpu) {
   std::string encoded;
   for (const std::string &arg : job) {
     encoded += arg;
@@ -73,8 +75,8 @@ std::optional<std::int64_t> queue_job(sqlite3 *db, const char *kind,
   sqlite3_stmt *handle = nullptr;
   int rc = sqlite3_prepare_v2(
       db,
-      "INSERT INTO jobs (Kind, Job, Cwd, Queue, Timeout, QueuedAt) VALUES "
-      "(?, ?, ?, ?, ?, CAST(strftime('%s', 'now') AS INTEGER));",
+      "INSERT INTO jobs (Kind, Job, Cwd, Queue, Timeout, Gpu, QueuedAt) "
+      "VALUES (?, ?, ?, ?, ?, ?, CAST(strftime('%s', 'now') AS INTEGER));",
       -1, &handle, nullptr);
   std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> insert(
       handle, sqlite3_finalize);
@@ -94,6 +96,9 @@ std::optional<std::int64_t> queue_job(sqlite3 *db, const char *kind,
   }
   if (rc == SQLITE_OK) {
     rc = sqlite3_bind_int64(insert.get(), 5, timeout);
+  }
+  if (rc == SQLITE_OK) {
+    rc = sqlite3_bind_int(insert.get(), 6, gpu);
   }
   if (rc == SQLITE_OK) {
     rc = sqlite3_step(insert.get());
@@ -119,17 +124,21 @@ std::vector<std::string> decode_args(sqlite3_stmt *row, int column) {
   return args;
 }
 
-std::optional<QueuedJob> next_queued_job(sqlite3 *db, const char *queue) {
+std::optional<QueuedJob> next_queued_job(sqlite3 *db, const char *queue,
+                                         bool skip_gpu) {
   sqlite3_stmt *handle = nullptr;
   int rc = sqlite3_prepare_v2(db,
-                              "SELECT ID, Kind, Job, Cwd, Timeout FROM jobs "
-                              "WHERE State = 'queued' AND Queue = ? ORDER BY "
-                              "ID LIMIT 1;",
+                              "SELECT ID, Kind, Job, Cwd, Timeout, Gpu FROM "
+                              "jobs WHERE State = 'queued' AND Queue = ? AND "
+                              "Gpu <= ? ORDER BY ID LIMIT 1;",
                               -1, &handle, nullptr);
   std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> select(
       handle, sqlite3_finalize);
   if (rc == SQLITE_OK) {
     rc = sqlite3_bind_text(select.get(), 1, queue, -1, SQLITE_STATIC);
+  }
+  if (rc == SQLITE_OK) {
+    rc = sqlite3_bind_int(select.get(), 2, skip_gpu ? 0 : 1);
   }
   if (rc == SQLITE_OK) {
     rc = sqlite3_step(select.get());
@@ -146,7 +155,8 @@ std::optional<QueuedJob> next_queued_job(sqlite3 *db, const char *queue) {
       reinterpret_cast<const char *>(sqlite3_column_text(select.get(), 1)),
       {},
       {},
-      static_cast<std::uint32_t>(sqlite3_column_int64(select.get(), 4))};
+      static_cast<std::uint32_t>(sqlite3_column_int64(select.get(), 4)),
+      sqlite3_column_int(select.get(), 5) != 0};
   if (const unsigned char *cwd = sqlite3_column_text(select.get(), 3)) {
     job.cwd = reinterpret_cast<const char *>(cwd);
   }

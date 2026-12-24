@@ -17,6 +17,7 @@
 
 void suspend_and_wait();
 std::optional<std::string> workstation_in_use();
+std::optional<bool> gpu_is_free();
 
 namespace {
 
@@ -418,6 +419,7 @@ int Connection::on_job_assign(const Frame &frame, WorkerState &state) {
   std::uint64_t job_id = request.get_u64();
   JobSpec job = read_job(request);
   std::chrono::seconds timeout(request.more() ? request.get_u32() : 0);
+  bool gpu = request.more() && request.get_u8() != 0;
   if (!request.done() || job.kind != JobKind::Command || job.args.empty()) {
     return send_reply(frame.request_id,
                       {ReplyCode::BadRequest, "malformed job"});
@@ -426,6 +428,17 @@ int Connection::on_job_assign(const Frame &frame, WorkerState &state) {
     return send_reply(
         frame.request_id,
         {ReplyCode::Busy, "running job " + std::to_string(state.job->id)});
+  }
+  if (gpu) {
+    std::optional<bool> gpu_free = gpu_is_free();
+    if (!gpu_free) {
+      return send_reply(frame.request_id,
+                        {ReplyCode::Failed, "could not check the GPU"});
+    }
+    if (!*gpu_free) {
+      return send_reply(frame.request_id,
+                        {ReplyCode::GpuBusy, "the GPU is in use"});
+    }
   }
   state.job = start_job(job_id, job, timeout);
   if (!state.job) {

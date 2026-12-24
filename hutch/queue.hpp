@@ -14,6 +14,7 @@ struct QueuedJob {
   std::string cwd;  // empty selects the worker's default directory
   std::vector<std::string> args;
   std::uint32_t timeout; // seconds, 0 for no limit
+  bool gpu;              // needs a free GPU
 };
 
 int create_jobs_table(sqlite3 *db);
@@ -22,10 +23,12 @@ std::optional<std::int64_t> queue_job(sqlite3 *db, const char *kind,
                                       const char *queue,
                                       const std::string &cwd,
                                       const std::vector<std::string> &job,
-                                      std::uint32_t timeout);
+                                      std::uint32_t timeout, bool gpu);
 // Returns the oldest queued job in queue ("short" or "normal"), or nullopt if
-// there is none or after printing a database error.
-std::optional<QueuedJob> next_queued_job(sqlite3 *db, const char *queue);
+// there is none or after printing a database error. Skips jobs that need the
+// GPU if skip_gpu is set.
+std::optional<QueuedJob> next_queued_job(sqlite3 *db, const char *queue,
+                                         bool skip_gpu = false);
 int set_job_state(sqlite3 *db, std::int64_t id, const char *state,
                   std::optional<std::uint8_t> exit_code = std::nullopt);
 // Marks the queued jobs in held running, since the worker has them. Every

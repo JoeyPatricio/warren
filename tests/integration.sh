@@ -28,7 +28,9 @@ ip route add default dev dummy0
 mkdir "$dir/bin"
 printf '#!/bin/sh\necho "$*" >>%s/systemctl\nexit 1\n' "$dir" >"$dir/bin/systemctl"
 printf '#!/bin/sh\necho "[]"\n' >"$dir/bin/loginctl"
-chmod +x "$dir/bin/systemctl" "$dir/bin/loginctl"
+# Prints the memory in $dir/gpu, and fails without that file.
+printf '#!/bin/sh\nexec cat %s/gpu\n' "$dir" >"$dir/bin/nvidia-smi"
+chmod +x "$dir/bin/"*
 export PATH="$dir/bin:$PATH" HUTCH_ADDR=127.0.0.1 HUTCH_TOKEN=test
 
 export HUTCH_LISTEN_ADDR=127.0.0.1 HUTCH_WAKE_RETRY=1 HUTCH_WAKE_TIMEOUT=4
@@ -146,6 +148,22 @@ check "a job past its limit is killed" "$(thump logs "$id") $(state "$id") $(exi
 id=$(thump submit --timeout 100 -- sh -c 'exit 3')
 wait_for 10 ended "$id"
 check "a job within its limit keeps its exit code" "$(exit_code "$id")" "3"
+
+# Waiting for the GPU
+echo '6000, 12288' >"$dir/gpu"
+id=$(thump submit --gpu -- echo trained)
+wait_for 10 grep -q "The GPU is in use, requeued job $id" "$dir/hutch.log"
+other=$(thump submit -- echo other)
+wait_for 10 ended "$other"
+check "other jobs pass one waiting for the GPU" "$(state "$other") $(state "$id")" "done queued"
+check "sleep is refused while a job waits" "$(thump sleep 2>&1)" "Hutch: a job is waiting for the GPU"
+echo '11880, 12288' >"$dir/gpu"
+wait_for 45 ended "$id"
+check "the job runs once the GPU is free" "$(thump logs "$id") $(state "$id")" "trained done"
+rm "$dir/gpu"
+id=$(thump submit --gpu -- true)
+wait_for 10 ended "$id"
+check "a failed GPU check fails the job" "$(state "$id")" "failed"
 
 # JSON
 run printf %s "$(printf '"\\\n\377\303\251')"

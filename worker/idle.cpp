@@ -12,6 +12,8 @@ namespace {
 // How long to wait for the workstation to go down once logind accepted the
 // suspend. An inhibitor can still block it after systemctl returns.
 constexpr std::chrono::seconds suspend_wait{60};
+// Leaves room for a desktop and a browser, which always hold some.
+constexpr double min_gpu_free = 0.8;
 
 std::chrono::nanoseconds clock_now(clockid_t clock) {
   timespec now{};
@@ -24,6 +26,27 @@ std::chrono::nanoseconds clock_now(clockid_t clock) {
 // doesn't, so their difference grows with each suspend.
 std::chrono::nanoseconds time_asleep() {
   return clock_now(CLOCK_BOOTTIME) - clock_now(CLOCK_MONOTONIC);
+}
+
+// Runs command in a shell and returns what it printed, or nullopt after
+// printing why it failed.
+std::optional<std::string> read_command(const char *command) {
+  FILE *out = popen(command, "r");
+  if (out == nullptr) {
+    std::perror("popen");
+    return std::nullopt;
+  }
+  std::string output;
+  char chunk[4096];
+  size_t n;
+  while ((n = std::fread(chunk, 1, sizeof(chunk), out)) > 0) {
+    output.append(chunk, n);
+  }
+  if (pclose(out) != 0) {
+    std::cerr << command << " failed\n";
+    return std::nullopt;
+  }
+  return output;
 }
 
 } // namespace
@@ -51,19 +74,9 @@ void suspend_and_wait() {
 // idle as logind reports it. A failure counts as in use: staying awake is the
 // safer mistake.
 std::optional<std::string> workstation_in_use() {
-  FILE *out = popen("loginctl list-sessions --json=short", "r");
-  if (out == nullptr) {
-    std::perror("popen");
-    return "could not list login sessions";
-  }
-  std::string json;
-  char chunk[4096];
-  size_t n;
-  while ((n = std::fread(chunk, 1, sizeof(chunk), out)) > 0) {
-    json.append(chunk, n);
-  }
-  if (pclose(out) != 0) {
-    std::cerr << "loginctl list-sessions failed\n";
+  std::optional<std::string> json =
+      read_command("loginctl list-sessions --json=short");
+  if (!json) {
     return "could not list login sessions";
   }
   // Each session is a flat object whose fields hold no braces. Only user
@@ -71,8 +84,8 @@ std::optional<std::string> workstation_in_use() {
   const std::string id_field = "\"session\":\"";
   size_t start = 0;
   size_t end;
-  while ((end = json.find('}', start)) != std::string::npos) {
-    std::string session = json.substr(start, end - start);
+  while ((end = json->find('}', start)) != std::string::npos) {
+    std::string session = json->substr(start, end - start);
     start = end + 1;
     if (session.find("\"class\":\"user\"") == std::string::npos ||
         session.find("\"idle\":false") == std::string::npos) {
@@ -87,4 +100,22 @@ std::optional<std::string> workstation_in_use() {
            " is not idle";
   }
   return std::nullopt;
+}
+
+// Returns whether the first GPU has enough free memory to count as unused, or
+// nullopt after printing why it could not tell.
+std::optional<bool> gpu_is_free() {
+  std::optional<std::string> output =
+      read_command("nvidia-smi --id=0 --query-gpu=memory.free,memory.total "
+                   "--format=csv,noheader,nounits");
+  if (!output) {
+    return std::nullopt;
+  }
+  int free = 0;
+  int total = 0;
+  if (std::sscanf(output->c_str(), "%d, %d", &free, &total) != 2) {
+    std::cerr << "nvidia-smi reported unexpected memory: " << *output << "\n";
+    return std::nullopt;
+  }
+  return free >= total * min_gpu_free;
 }
