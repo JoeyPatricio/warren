@@ -22,8 +22,8 @@ constexpr std::chrono::seconds default_wake_timeout{120};
 enum class MessageType : std::uint8_t {
   Reply = 1,   // Reply, then a body that depends on the request
   Ping,        // empty
-  Wake,        // u8, 1 to hold. Ok body: u8, 1 if a worker was already
-               // registered
+  Wake,        // u8, 1 to hold, then an optional u32 timeout in seconds, 0 to
+               // not wait. Ok body: u8, 1 if a worker was already registered
   Submit,      // JobSpec, then u8 Queue. Ok body: u64 job ID
   ListScripts, // empty. Ok body: string list of names
   Hello,       // string token. Must be the first frame on a connection
@@ -103,6 +103,8 @@ public:
   // Takes every unread byte.
   std::string get_rest();
   void fail() { failed = true; }
+  // True if an optional field follows.
+  bool more() const { return !failed && !rest.empty(); }
   // True if every read succeeded.
   bool ok() const { return !failed; }
   // True if every read succeeded and nothing is left over. Refusing extra

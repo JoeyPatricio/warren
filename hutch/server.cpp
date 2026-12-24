@@ -49,6 +49,7 @@ struct Client {
   bool worker = false;
   // request_id of a Wake whose reply is held until a worker registers.
   std::optional<std::uint32_t> wake_request = std::nullopt;
+  std::chrono::seconds wake_timeout{};
   // Frames the socket has not taken yet.
   std::string outbox{};
   // epoll watches EPOLLOUT while outbox has bytes.
@@ -636,6 +637,10 @@ std::optional<Writer> handle_request(const Frame &frame, Server &server, int fd,
   case MessageType::Wake: {
     Reader request(frame.payload);
     bool hold = request.get_u8() != 0;
+    std::chrono::seconds timeout = server.settings.wake_timeout;
+    if (request.more()) {
+      timeout = std::chrono::seconds(request.get_u32());
+    }
     if (!request.done()) {
       return respond(ReplyCode::BadRequest, "malformed Wake");
     }
@@ -652,9 +657,15 @@ std::optional<Writer> handle_request(const Frame &frame, Server &server, int fd,
     if (send_wol(server.wol_addr) < 0) {
       return respond(ReplyCode::Failed, "could not send wake packet");
     }
+    if (timeout.count() == 0) {
+      Writer reply = respond(ReplyCode::Ok);
+      reply.put_u8(0);
+      return reply;
+    }
     server.next_wake = Clock::now() + server.settings.wake_retry;
     client.wake_request = frame.request_id;
-    client.deadline = Clock::now() + server.settings.wake_timeout;
+    client.wake_timeout = timeout;
+    client.deadline = Clock::now() + timeout;
     return std::nullopt;
   }
   case MessageType::Submit:
@@ -851,12 +862,11 @@ int on_timer(Server &server) {
     if (client.wake_request) {
       std::cerr << "Wake timed out\n";
       // The client is closed next, so a failed send needs no handling.
-      send_frame(
-          server, fd, MessageType::Reply, *client.wake_request,
-          respond(ReplyCode::Failed,
-                  "worker did not register within " +
-                      std::to_string(server.settings.wake_timeout.count()) +
-                      " s"));
+      send_frame(server, fd, MessageType::Reply, *client.wake_request,
+                 respond(ReplyCode::Failed,
+                         "worker did not register within " +
+                             std::to_string(client.wake_timeout.count()) +
+                             " s"));
     } else {
       std::cerr << "Client timed out\n";
     }

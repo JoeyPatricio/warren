@@ -50,7 +50,7 @@ Add optional overrides to the Pi's `.env` before running the installer. For an e
 | `HUTCH_WAKE_TIMEOUT` | 120 | How long Hutch waits for a worker to register for `thump wake`. |
 | `HUTCH_IDLE_TIMEOUT` | 1200 | Time idle before Hutch requests suspend. |
 
-If you change `HUTCH_WAKE_TIMEOUT`, export the same value on the laptop so Thump waits long enough for Hutch's reply.
+If you change `HUTCH_WAKE_TIMEOUT`, export the same value on the laptop so Thump waits long enough for Hutch's reply. `thump wake --timeout` doesn't need this.
 
 ### Workstation
 
@@ -80,6 +80,8 @@ thump logs 1
 ## Usage
 
 `thump submit <name>` runs a command saved in Hutch's `scripts` file, and `thump submit -- <command>` runs any other. If the workstation crashes during a job, Hutch retries it up to twice by default.
+
+`thump wake` waits for the workstation, for `--timeout <seconds>` if given. `--no-wait` sends one wake packet and returns.
 
 `thump wake --hold` prevents idle suspend. `thump sleep` releases the hold and requests immediate suspend, even during an active desktop session. A running job blocks suspend.
 

@@ -61,7 +61,7 @@ state() { thump status "$1" | awk '/^State/ { print $2 }'; }
 is() { [ "$(state "$1")" = "$2" ]; }
 ended() { case $(state "$1") in done | failed | cancelled) ;; *) false ;; esac; }
 suspended_twice() { [ "$(grep -cx suspend "$dir/systemctl")" -ge 2 ]; }
-second_wake() { [ "$(grep -c 'Wake requested' "$dir/hutch.log")" -ge 2 ]; }
+woken_since() { [ "$(grep -c 'Wake requested' "$dir/hutch.log")" -gt "$1" ]; }
 resent() { [ "$(grep -c 'Wake packets sent' "$dir/hutch.log")" -ge 2 ]; }
 has_output() { [ -n "$(thump logs "$1")" ]; }
 sum() { cksum | tr '\n' ' '; }
@@ -111,9 +111,12 @@ wait_for 3 resent
 check "wake sends its packets again" $? 0
 wait $waiter
 check "wake expires without a worker" "$(cat "$dir/out")" "Hutch: worker did not register within 4 s"
+check "wake --timeout" "$(thump wake --timeout 1 2>&1)" "Hutch: worker did not register within 1 s"
+check "wake --no-wait" "$(thump wake --no-wait)" "Wake packet sent"
+wakes=$(grep -c 'Wake requested' "$dir/hutch.log")
 thump wake >"$dir/out" 2>&1 &
 waiter=$!
-wait_for 2 second_wake
+wait_for 2 woken_since "$wakes"
 start_worker
 wait $waiter
 check "wake waits for the worker" "$? $(cat "$dir/out")" "0 Worker is awake"
