@@ -149,6 +149,13 @@ id=$(thump submit --timeout 100 -- sh -c 'exit 3')
 wait_for 10 ended "$id"
 check "a job within its limit keeps its exit code" "$(exit_code "$id")" "3"
 
+# The first process exits on SIGTERM, but the one it started ignores it.
+id=$(thump submit -- sh -c 'sh -c "trap \"\" TERM; echo started; sleep 1234"; true')
+wait_for 10 has_output "$id"
+thump cancel "$id"
+wait_for 15 grep -q "Job $id exited with code 143" "$dir/hutch.log"
+check "cancel leaves nothing running" "$? $(pgrep -cfx 'sleep 1234')" "0 0"
+
 # Waiting for the GPU
 echo '6000, 12288' >"$dir/gpu"
 id=$(thump submit --gpu -- echo trained)

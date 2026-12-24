@@ -85,7 +85,7 @@ thump logs 1
 
 `thump submit --gpu` waits until nothing else is using the GPU, which means at least 80% of its memory is free. Warren checks with `nvidia-smi` about every 30 seconds and runs other jobs in the meantime. It only checks before the job starts. A waiting job keeps the workstation awake until it runs or you cancel it. Like time limits, this needs the same or a newer release on Hutch and the worker.
 
-`thump cancel` and time limits send SIGTERM first, so a job can clean up. A job still running 10 seconds later is killed.
+`thump cancel` and time limits send SIGTERM first, so a job can clean up. Anything the job still has running 10 seconds later is killed.
 
 `thump wake` waits for the workstation, for `--timeout <seconds>` if given. `--no-wait` sends one wake packet and returns.
 

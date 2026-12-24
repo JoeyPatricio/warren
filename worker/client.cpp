@@ -26,6 +26,8 @@ constexpr std::uint32_t handshake_id = 1;
 // The worker stops reading a job's output at this many unacknowledged chunks,
 // so a chatty job can't delay heartbeat replies on a slow link.
 constexpr std::size_t max_unacked_chunks = 16;
+// How often to check on what a stopped job left running. No event reports it.
+constexpr std::int64_t group_poll_ms = 100;
 
 // Returns -1 after printing why unless the whole frame was sent.
 int send_all(int fd, const std::string &frame) {
@@ -198,7 +200,8 @@ void Connection::run(WorkerState &state) {
         auto left = std::chrono::ceil<std::chrono::milliseconds>(
             *state.job->deadline - std::chrono::steady_clock::now());
         // The heartbeat timer wakes poll sooner than any longer wait.
-        timeout = std::clamp<std::int64_t>(left.count(), 0, 60'000);
+        timeout = std::clamp<std::int64_t>(
+            left.count(), 0, state.job->exit_code ? group_poll_ms : 60'000);
       }
     }
     fds[2].fd = state.job ? state.job->pidfd : -1;
@@ -234,7 +237,7 @@ void Connection::run(WorkerState &state) {
     if (fds[3].revents != 0 && on_job_output(state) < 0) {
       break;
     }
-    if ((fds[2].revents & POLLIN) && on_job_exit(state) < 0) {
+    if (state.job && job_ended(*state.job) && on_job_exit(state) < 0) {
       break;
     }
   }
@@ -321,7 +324,10 @@ int Connection::on_job_exit(WorkerState &state) {
       sent = send_output(state.unacked_output.back());
     }
   }
-  std::uint8_t exit_code = reap_job(*state.job);
+  if (state.job->output >= 0) {
+    close(state.job->output);
+  }
+  std::uint8_t exit_code = *state.job->exit_code;
   state.job.reset();
   std::cout << "Job " << job_id << " exited with code "
             << static_cast<int>(exit_code) << "\n";

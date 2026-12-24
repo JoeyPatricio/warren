@@ -1,5 +1,6 @@
 #include "runner.hpp"
 
+#include <cerrno>
 #include <csignal>
 #include <cstdio>
 #include <fcntl.h>
@@ -87,8 +88,13 @@ std::optional<RunningJob> start_job(std::uint64_t id, const JobSpec &job,
   return running;
 }
 
+bool exited(const RunningJob &job) {
+  pollfd fd{job.pidfd, POLLIN, 0};
+  return poll(&fd, 1, 0) != 0;
+}
+
 void stop_job(RunningJob &job) {
-  // The job is not reaped yet, so its group ID still belongs to it.
+  // The job has not ended, so its group ID still belongs to it.
   if (kill(-job.pid, SIGTERM) < 0) {
     std::perror("kill");
   }
@@ -104,21 +110,20 @@ void enforce_deadline(RunningJob &job) {
     return;
   }
   job.deadline.reset();
-  // An exited job waits to be reaped while the worker reconnects. It didn't
-  // time out.
-  pollfd exited{job.pidfd, POLLIN, 0};
-  if (poll(&exited, 1, 0) != 0) {
+  if (job.stopping) {
+    std::cout << "Killing job " << job.id << "\n";
+    // The last process may have just exited.
+    if (kill(-job.pid, SIGKILL) < 0 && errno != ESRCH) {
+      std::perror("kill");
+    }
     return;
   }
-  if (!job.stopping) {
+  // An exited job waits to be reaped while the worker reconnects. It didn't
+  // time out.
+  if (!exited(job)) {
     std::cout << "Job " << job.id << " reached its time limit\n";
     job.timed_out = true;
     stop_job(job);
-    return;
-  }
-  std::cout << "Killing job " << job.id << "\n";
-  if (kill(-job.pid, SIGKILL) < 0) {
-    std::perror("kill");
   }
 }
 
@@ -146,14 +151,12 @@ int output_waiting(const RunningJob &job) {
   return bytes;
 }
 
-std::uint8_t reap_job(const RunningJob &job) {
+std::uint8_t reap_job(RunningJob &job) {
   siginfo_t info{};
   int waited =
       waitid(static_cast<idtype_t>(P_PIDFD), job.pidfd, &info, WEXITED);
   close(job.pidfd);
-  if (job.output >= 0) {
-    close(job.output);
-  }
+  job.pidfd = -1;
   if (waited < 0) {
     // The pidfd was readable, so the job has exited. Report it as failed.
     std::perror("waitid");
@@ -163,4 +166,17 @@ std::uint8_t reap_job(const RunningJob &job) {
     return timed_out_code;
   }
   return info.si_code == CLD_EXITED ? info.si_status : 128 + info.si_status;
+}
+
+bool job_ended(RunningJob &job) {
+  if (!job.exit_code) {
+    if (!exited(job)) {
+      return false;
+    }
+    job.exit_code = reap_job(job);
+  }
+  // enforce_deadline clears the deadline when it sends SIGKILL. Signal 0 only
+  // checks whether the group still has processes.
+  return !job.stopping || !job.deadline ||
+         (kill(-job.pid, 0) < 0 && errno == ESRCH);
 }
