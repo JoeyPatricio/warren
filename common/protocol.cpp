@@ -38,7 +38,6 @@ bool known_code(std::uint8_t value) {
 bool known_kind(std::uint8_t value) {
   switch (static_cast<JobKind>(value)) {
   case JobKind::Command:
-  case JobKind::Agent:
   case JobKind::Script:
     return true;
   }

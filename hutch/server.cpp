@@ -211,15 +211,7 @@ void dispatch(Server &server) {
   if (server.gpu_retry && *server.gpu_retry <= Clock::now()) {
     server.gpu_retry.reset();
   }
-  while (std::optional<QueuedJob> job = pick_next_job(server)) {
-    // Submit refuses agent jobs, but an older Hutch may have queued one.
-    if (job->kind == "agent") {
-      std::cerr << "Job " << job->id << " failed: agent jobs can't run yet\n";
-      if (set_job_state(server.db, job->id, "failed") < 0) {
-        return;
-      }
-      continue;
-    }
+  if (std::optional<QueuedJob> job = pick_next_job(server)) {
     if (clear_log(server.logs_dir, job->id) < 0 ||
         set_job_state(server.db, job->id, "running") < 0) {
       return;
@@ -244,7 +236,6 @@ void dispatch(Server &server) {
     std::cout << "Assigned job " << job->id << "\n";
     server.worker_busy = true;
     server.assignment = Assignment{request_id, job->id};
-    return;
   }
 }
 
@@ -401,9 +392,6 @@ Writer handle_submit(const std::string &payload, Server &server) {
   if (!request.done() || (queue != Queue::Normal && queue != Queue::Short)) {
     return respond(ReplyCode::BadRequest, "malformed job");
   }
-  if (job.kind == JobKind::Agent) {
-    return respond(ReplyCode::BadRequest, "agent jobs are not supported yet");
-  }
   if (job.kind == JobKind::Script) {
     if (job.args.size() != 1) {
       return respond(ReplyCode::BadRequest, "script takes one name");
@@ -417,9 +405,9 @@ Writer handle_submit(const std::string &payload, Server &server) {
   } else if (job.args.empty() || job.args[0].empty()) {
     return respond(ReplyCode::BadRequest, "no command to run");
   }
-  std::optional<std::int64_t> id = queue_job(
-      server.db, "command", queue == Queue::Short ? "short" : "normal", job.cwd,
-      job.args, timeout, gpu);
+  std::optional<std::int64_t> id =
+      queue_job(server.db, queue == Queue::Short ? "short" : "normal", job.cwd,
+                job.args, timeout, gpu);
   if (!id) {
     return respond(ReplyCode::Failed, "could not queue job");
   }

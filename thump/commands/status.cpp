@@ -14,7 +14,7 @@
 #include <vector>
 
 std::string command_line(const JobSpec &job) {
-  std::string line = job.kind == JobKind::Agent ? "--ask" : "";
+  std::string line;
   for (const std::string &arg : job.args) {
     if (!line.empty()) {
       line += ' ';

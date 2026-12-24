@@ -10,8 +10,7 @@
 
 struct QueuedJob {
   std::int64_t id;
-  std::string kind; // "command" or "agent"
-  std::string cwd;  // empty selects the worker's default directory
+  std::string cwd; // empty selects the worker's default directory
   std::vector<std::string> args;
   std::uint32_t timeout; // seconds, 0 for no limit
   bool gpu;              // needs a free GPU
@@ -19,8 +18,7 @@ struct QueuedJob {
 
 int create_jobs_table(sqlite3 *db);
 // queue is "short" or "normal".
-std::optional<std::int64_t> queue_job(sqlite3 *db, const char *kind,
-                                      const char *queue,
+std::optional<std::int64_t> queue_job(sqlite3 *db, const char *queue,
                                       const std::string &cwd,
                                       const std::vector<std::string> &job,
                                       std::uint32_t timeout, bool gpu);

@@ -57,7 +57,7 @@ status  = u64 ID, string state, job, u64 queued, u64 started, u64 finished,
           u8 has_exit_code, u8 exit_code
 ```
 
-Command (1) takes an executable and arguments. Agent (2) is reserved for prompts, and Submit refuses it for now. Hutch resolves Script (3) by name to a Command before queueing. Empty `cwd` selects the worker's default directory.
+Command (1) takes an executable and arguments. Kind 2 is unused and reserved. Hutch resolves Script (3) by name to a Command before queueing. Empty `cwd` selects the worker's default directory.
 
 States are `queued`, `running`, `done`, `failed` and `cancelled`. Timestamps use Unix seconds or 0 if unset. Status ID 0 returns the 20 most recent jobs, newest first, limiting each argument list to 100 bytes including NUL separators. A specific ID returns the full job or NotFound.
 

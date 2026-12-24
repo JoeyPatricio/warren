@@ -57,8 +57,7 @@ enum class ReplyCode : std::uint8_t {
 // Hutch resolves a Script job to a Command before queueing it.
 enum class JobKind : std::uint8_t {
   Command = 1, // args: executable and its arguments
-  Agent,       // args: one prompt. Reserved, Submit refuses it
-  Script,      // args: one saved script name
+  Script = 3,  // args: one saved script name. 2 was reserved, don't reuse it
 };
 
 // The queue a submitted job waits in.
@@ -142,7 +141,7 @@ JobSpec read_job(Reader &reader);
 struct JobStatus {
   std::uint64_t id;
   std::string state; // queued, running, done, failed or cancelled
-  JobSpec job;       // kind is Command or Agent
+  JobSpec job;       // kind is Command
   // Unix seconds, 0 if the job has not reached that point.
   std::uint64_t queued_at;
   std::uint64_t started_at;
