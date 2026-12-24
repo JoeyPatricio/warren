@@ -1,6 +1,5 @@
 ## Scripting and monitoring
 
-- `thump status --json`
 - `thump wake --no-wait` and `--timeout`
 - Job time limits with `thump submit --timeout`
 - Grafana metrics *

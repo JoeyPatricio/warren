@@ -4,11 +4,13 @@
 #include <algorithm>
 #include <charconv>
 #include <cstdint>
+#include <cstdio>
 #include <ctime>
 #include <iomanip>
 #include <iostream>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 std::string command_line(const JobSpec &job) {
@@ -79,7 +81,85 @@ void print_job(const JobStatus &job) {
             << "Command   " << command_line(job.job) << "\n";
 }
 
-int run_status(const Context &context, const Args &args) {
+// Returns the size of the UTF-8 character text starts with, or 0 if invalid.
+std::size_t utf8_size(std::string_view text) {
+  auto byte = [text](std::size_t i) {
+    return static_cast<unsigned char>(text[i]);
+  };
+  unsigned char lead = byte(0);
+  std::size_t size = lead < 0x80                    ? 1
+                     : lead >= 0xc2 && lead <= 0xdf ? 2
+                     : lead >= 0xe0 && lead <= 0xef ? 3
+                     : lead >= 0xf0 && lead <= 0xf4 ? 4
+                                                    : 0;
+  if (size > text.size()) {
+    return 0;
+  }
+  for (std::size_t i = 1; i < size; ++i) {
+    if ((byte(i) & 0xc0) != 0x80) {
+      return 0;
+    }
+  }
+  // Overlong forms, surrogates and values past U+10FFFF.
+  if ((lead == 0xe0 && byte(1) < 0xa0) || (lead == 0xed && byte(1) > 0x9f) ||
+      (lead == 0xf0 && byte(1) < 0x90) || (lead == 0xf4 && byte(1) > 0x8f)) {
+    return 0;
+  }
+  return size;
+}
+
+// Arguments and paths can hold any bytes. JSON can't, so each invalid one
+// becomes U+FFFD.
+std::string json_string(std::string_view text) {
+  std::string json = "\"";
+  while (!text.empty()) {
+    std::size_t size = utf8_size(text);
+    unsigned char c = text[0];
+    if (size == 0) {
+      json += "\\ufffd";
+      size = 1;
+    } else if (c < 0x20) {
+      char escape[7];
+      std::snprintf(escape, sizeof(escape), "\\u%04x", c);
+      json += escape;
+    } else {
+      if (c == '"' || c == '\\') {
+        json += '\\';
+      }
+      json += text.substr(0, size);
+    }
+    text.remove_prefix(size);
+  }
+  return json + '"';
+}
+
+std::string json_time(std::uint64_t seconds) {
+  return seconds == 0 ? "null" : std::to_string(seconds);
+}
+
+std::string json_job(const JobStatus &job) {
+  std::string args;
+  for (const std::string &arg : job.job.args) {
+    args += (args.empty() ? "" : ",") + json_string(arg);
+  }
+  return "{\"id\":" + std::to_string(job.id) +
+         ",\"state\":" + json_string(job.state) + ",\"exit_code\":" +
+         (job.exit_code ? std::to_string(*job.exit_code) : "null") +
+         ",\"cwd\":" +
+         (job.job.cwd.empty() ? "null" : json_string(job.job.cwd)) +
+         ",\"queued_at\":" + json_time(job.queued_at) +
+         ",\"started_at\":" + json_time(job.started_at) +
+         ",\"finished_at\":" + json_time(job.finished_at) + ",\"args\":[" +
+         args + "]}";
+}
+
+int run_status(const Context &context, const Args &given) {
+  Args args = given;
+  auto json_flag = std::find(args.begin(), args.end(), "--json");
+  bool json = json_flag != args.end();
+  if (json) {
+    args.erase(json_flag);
+  }
   std::uint64_t id = 0;
   bool valid = args.size() <= 1;
   if (args.size() == 1) {
@@ -87,7 +167,7 @@ int run_status(const Context &context, const Args &args) {
     valid = std::from_chars(args[0].data(), end, id).ptr == end && id != 0;
   }
   if (!valid) {
-    std::cerr << "Usage: thump status [id]\n";
+    std::cerr << "Usage: thump status [--json] [id]\n";
     return 2;
   }
   Writer request;
@@ -111,7 +191,16 @@ int run_status(const Context &context, const Args &args) {
     std::cerr << "Hutch sent an invalid reply\n";
     return 1;
   }
-  if (id == 0) {
+  if (json && id == 0) {
+    std::cout << "{\"awake\":" << (awake ? "true" : "false")
+              << ",\"held_since\":" << json_time(held_since) << ",\"jobs\":[";
+    for (std::size_t i = 0; i < jobs.size(); ++i) {
+      std::cout << (i == 0 ? "" : ",") << json_job(jobs[i]);
+    }
+    std::cout << "]}\n";
+  } else if (json) {
+    std::cout << json_job(jobs[0]) << "\n";
+  } else if (id == 0) {
     std::cout << "Workstation: " << (awake ? "awake" : "asleep");
     if (held_since != 0) {
       std::cout << ", held since " << local_time(held_since);

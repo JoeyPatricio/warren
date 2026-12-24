@@ -83,6 +83,8 @@ thump logs 1
 
 `thump wake --hold` prevents idle suspend. `thump sleep` releases the hold and requests immediate suspend, even during an active desktop session. A running job blocks suspend.
 
+`thump status --json` prints the workstation's state and the 20 most recent jobs for scripts. `thump status --json <id>` prints one job. Times are Unix seconds, or null if unset. As in the plain list, each job's arguments are cut to 100 bytes unless you ask for it by ID.
+
 `thump logs <id>` shows the end of a job's output, up to 16 MiB, even while the workstation sleeps. Hutch deletes it a week after the job finished. Add `-f` to follow a running job. Python holds back its output unless it runs as `python -u`.
 
 For the services' own logs, run `journalctl -fu hutch` on the Pi or `journalctl -fu 'warren-worker@*'` on the workstation.

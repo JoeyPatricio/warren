@@ -68,6 +68,8 @@ sum() { cksum | tr '\n' ' '; }
 sql() { python3 -c 'import sqlite3, sys
 with sqlite3.connect(sys.argv[1]) as db: db.execute(sys.argv[2])' "$dir/hutch.db" "$1"; }
 
+json() { python3 -c "import json, sys; j = json.load(sys.stdin); print($1)"; }
+
 # wait_for <seconds> <command...>
 wait_for() {
   tries=$(($1 * 5))
@@ -132,6 +134,12 @@ check "a long log keeps its end" "$(sum <"$dir/out")" "$(seq 3000000 | tail -c "
 check "a long log says what is missing" "$(cat "$dir/err")" "[$((22888896 - size)) bytes not kept]"
 id=$(thump submit -- sh -c 'for i in 1 2 3; do echo $i; sleep 1; done')
 check "logs -f ends with the job" "$(thump logs "$id" -f | tr '\n' ' ')" "1 2 3 "
+
+# JSON
+run printf %s "$(printf '"\\\n\377\303\251')"
+check "status --json escapes arguments" "$(thump status --json "$id" | json 'j["state"], j["exit_code"], ascii(j["args"][2])')" \
+  "done 0 '\"\\\\\\n\\ufffd\\xe9'"
+check "status --json lists jobs" "$(thump status --json | json 'j["awake"], j["held_since"], j["jobs"][0]["id"]')" "True None $id"
 
 # Cancelling
 id=$(thump submit -- sh -c 'echo started; sleep 100')
