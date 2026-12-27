@@ -200,7 +200,10 @@ test_gpu() {
   echo '11880, 12288' >"$dir/gpu"
   wait_for 45 ended "$id"
   check "the job runs once the GPU is free" "$(thump logs "$id") $(state "$id")" "trained done"
-  rm "$dir/gpu"
+}
+
+test_gpu_check() {
+  start_worker
   id=$(thump submit --gpu -- true)
   wait_for 10 ended "$id"
   check "a failed GPU check fails the job" "$(state "$id") $(reason "$id")" "failed could not check the GPU"
