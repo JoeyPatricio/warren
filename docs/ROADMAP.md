@@ -1,6 +1,5 @@
 ## Everyday use
 
-- `thump wait <id>`
 - `thump submit --no-retry`
 - Awake and busy time history *
 

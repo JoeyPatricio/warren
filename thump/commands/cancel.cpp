@@ -1,18 +1,12 @@
 #include "../client.hpp"
 #include "commands.hpp"
 
-#include <charconv>
 #include <cstdint>
 #include <iostream>
 
 int run_cancel(const Context &context, const Args &args) {
   std::uint64_t id = 0;
-  bool valid = args.size() == 1;
-  if (valid) {
-    const char *end = args[0].data() + args[0].size();
-    valid = std::from_chars(args[0].data(), end, id).ptr == end && id != 0;
-  }
-  if (!valid) {
+  if (args.size() != 1 || !parse_id(args[0], id)) {
     std::cerr << "Usage: thump cancel <id>\n";
     return 2;
   }

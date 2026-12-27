@@ -152,6 +152,9 @@ test_output() {
   id=$(thump submit -- sh -c 'for i in 1 2 3; do echo $i; sleep 1; done')
   check "logs -f ends with the job" "$(thump logs "$id" -f | tr '\n' ' ')" "1 2 3 "
 
+  id=$(thump submit -- sh -c 'sleep 1; exit 3')
+  check "wait exits with the job's exit code" "$(thump wait "$id" 2>&1; echo $?)" "$(printf 'Job %s failed\n3' "$id")"
+
   run printf %s "$(printf '"\\\n\377\303\251')"
   check "status --json escapes arguments" "$(thump status --json "$id" | json 'j["state"], j["exit_code"], ascii(j["args"][2])')" \
     "done 0 '\"\\\\\\n\\ufffd\\xe9'"
@@ -181,6 +184,7 @@ test_stopping() {
   wait_for 10 grep -q "Job $id exited with code 143" "$dir/hutch.log"
   check "cancel stops the job" "$? $(state "$id")" "0 cancelled"
   check "a cancelled job doesn't notify" "$(grep -c "^$id " "$dir/notified")" 0
+  check "wait fails for a cancelled job" "$(thump wait "$id" 2>&1; echo $?)" "$(printf 'Job %s cancelled\n1' "$id")"
 }
 
 test_gpu() {

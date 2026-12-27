@@ -157,35 +157,24 @@ std::string json_job(const JobStatus &job) {
          args + "]}";
 }
 
-int run_status(const Context &context, const Args &given) {
-  Args args = given;
-  auto json_flag = std::find(args.begin(), args.end(), "--json");
-  bool json = json_flag != args.end();
-  if (json) {
-    args.erase(json_flag);
-  }
-  std::uint64_t id = 0;
-  bool valid = args.size() <= 1;
-  if (args.size() == 1) {
-    const char *end = args[0].data() + args[0].size();
-    valid = std::from_chars(args[0].data(), end, id).ptr == end && id != 0;
-  }
-  if (!valid) {
-    std::cerr << "Usage: thump status [--json] [id]\n";
-    return 2;
-  }
+bool parse_id(std::string_view text, std::uint64_t &id) {
+  const char *end = text.data() + text.size();
+  auto result = std::from_chars(text.data(), end, id);
+  return result.ec == std::errc{} && result.ptr == end && id != 0;
+}
+
+std::optional<Status> fetch_status(const Context &context, std::uint64_t id) {
   Writer request;
   request.put_u64(id);
   std::optional<std::string> body = send_command(
       context.hutch_addr, context.token, MessageType::Status, request.bytes);
   if (!body) {
-    return 1;
+    return std::nullopt;
   }
   Reader reply(*body);
-  bool awake = reply.get_u8() != 0;
-  std::uint64_t held_since = reply.get_u64();
+  Status status{reply.get_u8() != 0, reply.get_u64(), {}};
   std::uint32_t count = reply.get_u32();
-  std::vector<JobStatus> jobs;
+  std::vector<JobStatus> &jobs = status.jobs;
   // Every status takes more than a byte, so a corrupt count stops early and
   // fails the reader.
   for (std::uint32_t i = 0; i < count && i < body->size(); ++i) {
@@ -200,8 +189,28 @@ int run_status(const Context &context, const Args &given) {
   }
   if (!reply.ok() || (id != 0 && jobs.size() != 1)) {
     std::cerr << "Hutch sent an invalid reply\n";
+    return std::nullopt;
+  }
+  return status;
+}
+
+int run_status(const Context &context, const Args &given) {
+  Args args = given;
+  auto json_flag = std::find(args.begin(), args.end(), "--json");
+  bool json = json_flag != args.end();
+  if (json) {
+    args.erase(json_flag);
+  }
+  std::uint64_t id = 0;
+  if (args.size() > 1 || (args.size() == 1 && !parse_id(args[0], id))) {
+    std::cerr << "Usage: thump status [--json] [id]\n";
+    return 2;
+  }
+  std::optional<Status> status = fetch_status(context, id);
+  if (!status) {
     return 1;
   }
+  const auto &[awake, held_since, jobs] = *status;
   if (json && id == 0) {
     std::cout << "{\"awake\":" << (awake ? "true" : "false")
               << ",\"held_since\":" << json_time(held_since) << ",\"jobs\":[";

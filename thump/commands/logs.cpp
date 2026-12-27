@@ -1,7 +1,6 @@
 #include "../client.hpp"
 #include "commands.hpp"
 
-#include <charconv>
 #include <chrono>
 #include <cstdint>
 #include <iostream>
@@ -20,8 +19,7 @@ int run_logs(const Context &context, const Args &args) {
     if (arg == "-f" && !follow) {
       follow = true;
     } else if (id == 0) {
-      const char *end = arg.data() + arg.size();
-      valid = std::from_chars(arg.data(), end, id).ptr == end && id != 0;
+      valid = parse_id(arg, id);
     } else {
       valid = false;
     }

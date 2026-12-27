@@ -17,6 +17,7 @@ const Command commands[] = {
     {"ping", "Check that Hutch is reachable", run_ping},
     {"status", "Show recent jobs, or one job", run_status},
     {"logs", "Show a job's output, -f to follow it", run_logs},
+    {"wait", "Wait for a job and exit with its exit code", run_wait},
     {"cancel", "Cancel a queued or running job", run_cancel},
 };
 
