@@ -66,6 +66,7 @@ awake() { thump status | grep -q '^Workstation: awake'; }
 state() { thump status "$1" | awk '/^State/ { print $2 }'; }
 exit_code() { thump status "$1" | awk '/^Exit/ { print $2 }'; }
 is() { [ "$(state "$1")" = "$2" ]; }
+reason() { thump status "$1" | sed -n 's/^Reason *//p'; }
 ended() { case $(state "$1") in done | failed | cancelled) ;; *) false ;; esac; }
 woken_since() { [ "$(grep -c 'Wake requested' "$dir/hutch.log")" -gt "$1" ]; }
 asked_since() { [ "$(grep -c 'Asked the worker to suspend' "$dir/hutch.log")" -gt "$1" ]; }
@@ -158,9 +159,10 @@ test_stopping() {
   id=$(thump submit --timeout 1 -- sh -c 'trap "" TERM; echo started; sleep 100')
   wait_for 20 ended "$id"
   check "a job past its limit is killed" "$(thump logs "$id") $(state "$id") $(exit_code "$id")" "started failed 124"
-  id=$(thump submit --timeout 100 -- sh -c 'exit 3')
+  check "and says why" "$(reason "$id")" "reached its time limit of 1 s"
+  id=$(thump submit --timeout 100 -- sh -c 'exit 124')
   wait_for 10 ended "$id"
-  check "a job within its limit keeps its exit code" "$(exit_code "$id")" "3"
+  check "a job within its limit keeps its exit code" "$(exit_code "$id") $(reason "$id")" "124 -"
 
   # The first process exits on SIGTERM, but the one it started ignores it.
   id=$(thump submit -- sh -c 'sh -c "trap \"\" TERM; echo started; sleep 1234"; true')
@@ -184,6 +186,7 @@ test_gpu() {
   other=$(thump submit -- echo other)
   wait_for 10 ended "$other"
   check "other jobs pass one waiting for the GPU" "$(state "$other") $(state "$id")" "done queued"
+  check "status says a job waits for the GPU" "$(reason "$id")" "waiting for the GPU"
   check "sleep is refused while a job waits" "$(thump sleep 2>&1)" "Hutch: a job is waiting for the GPU"
   echo '11880, 12288' >"$dir/gpu"
   wait_for 45 ended "$id"
@@ -191,7 +194,7 @@ test_gpu() {
   rm "$dir/gpu"
   id=$(thump submit --gpu -- true)
   wait_for 10 ended "$id"
-  check "a failed GPU check fails the job" "$(state "$id")" "failed"
+  check "a failed GPU check fails the job" "$(state "$id") $(reason "$id")" "failed could not check the GPU"
   mkfifo "$dir/gpu"
   id=$(thump submit --gpu -- true)
   wait_for 13 ended "$id"
@@ -206,6 +209,11 @@ test_protocol() {
   check "a reader that starts late" "$(python3 client.py 11 "$status" 2 | cut -c 1-3)" "0 9"
   check "a reader slower than the timeout" "$(python3 client.py 11 "$status" 0 100000 | cut -c 1-3)" "0 9"
   check "a job too big to assign is refused" "$(thump submit -- true $(head -c 1048400 /dev/zero | tr '\0' a | fold -w 100000) 2>&1)" "Hutch: job is larger than 1048448 bytes"
+
+  # The largest job, whose Status reply must still fit in a frame.
+  id=$(thump submit --timeout 1 -- sh -c 'sleep 100' $(head -c 1048370 /dev/zero | tr '\0' a | fold -w 100000))
+  wait_for 10 ended "$id"
+  check "the largest job has a status" "$(reason "$id")" "reached its time limit of 1 s"
 
   # Messages from a newer release
   check "an unknown message type gets an answer" "$(python3 client.py 200 '' | cut -c 1)" "1"
@@ -248,7 +256,7 @@ test_worker_failures() {
     stop $worker KILL
     start_worker
   done
-  check "a job lost three times fails" "$(state "$id")" "failed"
+  check "a job lost three times fails" "$(state "$id") $(reason "$id")" "failed lost its worker 3 times"
 }
 
 test_storage() {
@@ -287,6 +295,7 @@ test_cold_start() {
   export HUTCH_MAX_RETRIES=0 HUTCH_IDLE_TIMEOUT=1
   export HUTCH_WORKER_TIMEOUT=7 HUTCH_LEASE_SECONDS=8
   start_hutch
+  check "status says a job waits for a wake" "$(reason "$queued")" "waiting for the workstation to wake"
   check "startup lease keeps the running job" "$(state "$id")" "running"
   wait_for 11 is "$id" failed
   check "zero retries fails the lost job when the lease expires" $? 0

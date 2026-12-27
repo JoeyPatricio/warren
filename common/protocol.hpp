@@ -34,7 +34,7 @@ enum class MessageType : std::uint8_t {
                // and u8, 1 if it needs a free GPU. Sent by Hutch to the worker
   JobFinish,   // u64 job ID, u8 exit code. Sent by the worker
   Status,      // u64 job ID, 0 for recent jobs. Ok body: u8 awake, u64 hold
-               // start, u32 count, statuses
+               // start, u32 count, statuses, string list of their reasons
   Cancel,      // u64 job ID. Ok body: empty
   JobCancel,   // u64 job ID. Sent by Hutch to the worker
   Suspend,     // u8, 1 to skip the desk check. Sent by Hutch to the worker
@@ -147,6 +147,9 @@ struct JobStatus {
   std::uint64_t started_at;
   std::uint64_t finished_at;
   std::optional<std::uint8_t> exit_code; // set if the worker reported one
+  // Why the job waits or failed, or empty. Status replies list these after all
+  // the statuses, where an older Thump ignores them.
+  std::string reason{};
 };
 
 void write_job_status(Writer &writer, const JobStatus &status);

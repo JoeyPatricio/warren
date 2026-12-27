@@ -30,7 +30,7 @@ Requests go to Hutch except JobAssign, JobCancel and Suspend, which go to the wo
 | Heartbeat | 8 | - | - |
 | JobAssign | 9 | u64 job ID, job, optional u32 time limit, optional u8 needs GPU | - |
 | JobFinish | 10 | u64 job ID, u8 exit code | - |
-| Status | 11 | u64 job ID | u8 registered, u64 hold start, u32 count, statuses |
+| Status | 11 | u64 job ID | u8 registered, u64 hold start, u32 count, statuses, string list of reasons |
 | Cancel | 12 | u64 job ID | - |
 | JobCancel | 13 | u64 job ID | - |
 | Suspend | 14 | u8 skip session check | - |
@@ -59,7 +59,7 @@ status  = u64 ID, string state, job, u64 queued, u64 started, u64 finished,
 
 Command (1) takes an executable and arguments. Kind 2 is unused and reserved. Hutch resolves Script (3) by name to a Command before queueing. Empty `cwd` selects the worker's default directory. Hutch refuses jobs larger than 1 MiB minus 128 bytes, so they fit in JobAssign and Status replies.
 
-States are `queued`, `running`, `done`, `failed` and `cancelled`. Timestamps use Unix seconds or 0 if unset. Status ID 0 returns the 20 most recent jobs, newest first, limiting each argument list to 100 bytes including NUL separators. A specific ID returns the full job or NotFound.
+States are `queued`, `running`, `done`, `failed` and `cancelled`. Timestamps use Unix seconds or 0 if unset. Status ID 0 returns the 20 most recent jobs, newest first, limiting each argument list to 100 bytes including NUL separators. A specific ID returns the full job or NotFound. The reasons say why each listed job is waiting or failed, and are empty for other jobs. Hutch 1.0 leaves the list out.
 
 ## Dispatch and recovery
 

@@ -1,6 +1,5 @@
 ## Everyday use
 
-- Job status reasons
 - Job notifications
 - `thump wait <id>`
 - `thump submit --no-retry`

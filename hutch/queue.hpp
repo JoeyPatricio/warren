@@ -27,8 +27,11 @@ std::optional<std::int64_t> queue_job(sqlite3 *db, const char *queue,
 // GPU if skip_gpu is set.
 std::optional<QueuedJob> next_queued_job(sqlite3 *db, const char *queue,
                                          bool skip_gpu = false);
+// Replaces the job's exit code and reason too. reason says why it is queued
+// again or failed.
 int set_job_state(sqlite3 *db, std::int64_t id, const char *state,
-                  std::optional<std::uint8_t> exit_code = std::nullopt);
+                  std::optional<std::uint8_t> exit_code = std::nullopt,
+                  const std::string &reason = {});
 // Marks the jobs in held running if they were requeued or failed as lost, since
 // the worker has them. Every running job not in held was lost: it is requeued,
 // or fails once it has been lost too often. Returns -1 after printing a

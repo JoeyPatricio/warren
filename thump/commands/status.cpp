@@ -66,13 +66,15 @@ void print_list(const std::vector<JobStatus> &jobs) {
   for (const JobStatus &job : jobs) {
     std::cout << std::setw(8) << job.id << std::setw(11) << job.state
               << std::setw(6) << exit_text(job) << std::setw(6)
-              << age(job.queued_at) << command_line(job.job) << "\n";
+              << age(job.queued_at) << command_line(job.job)
+              << (job.reason.empty() ? "" : "  (" + job.reason + ")") << "\n";
   }
 }
 
 void print_job(const JobStatus &job) {
   std::cout << "Job       " << job.id << "\n"
             << "State     " << job.state << "\n"
+            << "Reason    " << (job.reason.empty() ? "-" : job.reason) << "\n"
             << "Exit      " << exit_text(job) << "\n"
             << "Cwd       " << (job.job.cwd.empty() ? "-" : job.job.cwd) << "\n"
             << "Queued    " << local_time(job.queued_at) << "\n"
@@ -143,7 +145,9 @@ std::string json_job(const JobStatus &job) {
     args += (args.empty() ? "" : ",") + json_string(arg);
   }
   return "{\"id\":" + std::to_string(job.id) +
-         ",\"state\":" + json_string(job.state) + ",\"exit_code\":" +
+         ",\"state\":" + json_string(job.state) + ",\"reason\":" +
+         (job.reason.empty() ? "null" : json_string(job.reason)) +
+         ",\"exit_code\":" +
          (job.exit_code ? std::to_string(*job.exit_code) : "null") +
          ",\"cwd\":" +
          (job.job.cwd.empty() ? "null" : json_string(job.job.cwd)) +
@@ -186,6 +190,13 @@ int run_status(const Context &context, const Args &given) {
   // fails the reader.
   for (std::uint32_t i = 0; i < count && i < body->size(); ++i) {
     jobs.push_back(read_job_status(reply));
+  }
+  // An older Hutch sends no reasons.
+  if (reply.more()) {
+    std::vector<std::string> reasons = reply.get_strings();
+    for (std::size_t i = 0; i < jobs.size() && i < reasons.size(); ++i) {
+      jobs[i].reason = reasons[i];
+    }
   }
   if (!reply.ok() || (id != 0 && jobs.size() != 1)) {
     std::cerr << "Hutch sent an invalid reply\n";

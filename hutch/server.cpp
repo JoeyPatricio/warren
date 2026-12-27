@@ -43,6 +43,8 @@ constexpr std::chrono::seconds gpu_retry_interval{30};
 // Room for what JobAssign and Status replies add to a job, so every queued job
 // fits in both.
 constexpr std::size_t max_job_size = max_payload - 128;
+// Keeps a reason from the worker within that room.
+constexpr std::size_t max_reason = 50;
 // How often Hutch deletes old logs.
 constexpr std::chrono::hours log_cleanup_interval{24};
 // A client whose unsent replies pass this has stopped reading.
@@ -299,7 +301,8 @@ void assignment_replied(const Frame &frame, Server &server) {
     server.worker_busy = false;
     if (!cancelled) {
       std::cout << "The GPU is in use, requeued job " << job_id << "\n";
-      set_job_state(server.db, job_id, "queued");
+      set_job_state(server.db, job_id, "queued", std::nullopt,
+                    "waiting for the GPU");
       server.gpu_retry = Clock::now() + gpu_retry_interval;
     }
     return;
@@ -307,7 +310,8 @@ void assignment_replied(const Frame &frame, Server &server) {
   std::cerr << "Worker could not start job " << job_id << ": " << reply.message
             << "\n";
   if (!cancelled) {
-    set_job_state(server.db, job_id, "failed");
+    set_job_state(server.db, job_id, "failed", std::nullopt,
+                  reply.message.substr(0, max_reason));
   }
   server.worker_busy = false;
 }
@@ -604,9 +608,18 @@ Writer handle_status(const std::string &payload, Server &server) {
   reply.put_u8(server.worker >= 0 ? 1 : 0);
   reply.put_u64(server.held_since.value_or(0));
   reply.put_u32(jobs->size());
+  std::vector<std::string> reasons;
   for (const JobStatus &job : *jobs) {
     write_job_status(reply, job);
+    if (job.state == "queued" && server.worker < 0) {
+      reasons.push_back("waiting for the workstation to wake");
+    } else if (job.state == "queued" && job.reason.empty()) {
+      reasons.push_back("waiting for another job");
+    } else {
+      reasons.push_back(job.reason);
+    }
   }
+  reply.put_strings(reasons);
   return reply;
 }
 

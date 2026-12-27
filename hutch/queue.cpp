@@ -31,6 +31,8 @@ int create_jobs_table(sqlite3 *db) {
       "ALTER TABLE jobs ADD COLUMN Timeout INTEGER NOT NULL DEFAULT 0;",
       // 1 if the job needs a free GPU.
       "ALTER TABLE jobs ADD COLUMN Gpu INTEGER NOT NULL DEFAULT 0;",
+      // Why the job was requeued or failed.
+      "ALTER TABLE jobs ADD COLUMN Reason TEXT;",
   };
   sqlite3_stmt *handle = nullptr;
   int rc = sqlite3_prepare_v2(db, "PRAGMA user_version;", -1, &handle, nullptr);
@@ -162,9 +164,11 @@ std::optional<QueuedJob> next_queued_job(sqlite3 *db, const char *queue,
 }
 
 int set_job_state(sqlite3 *db, std::int64_t id, const char *state,
-                  std::optional<std::uint8_t> exit_code) {
+                  std::optional<std::uint8_t> exit_code,
+                  const std::string &reason) {
   sqlite3_stmt *handle = nullptr;
-  // A requeued job loses its start time.
+  // A requeued job loses its start time. A job can exit with 124 by itself, so
+  // that only means a time limit if the job ran that long.
   int rc = sqlite3_prepare_v2(
       db,
       "UPDATE jobs SET State = ?1, "
@@ -173,7 +177,11 @@ int set_job_state(sqlite3 *db, std::int64_t id, const char *state,
       "WHEN 'queued' THEN NULL ELSE StartedAt END, "
       "FinishedAt = CASE WHEN ?1 IN ('done', 'failed', 'cancelled') "
       "THEN CAST(strftime('%s', 'now') AS INTEGER) END, "
-      "ExitCode = ?3 WHERE ID = ?2;",
+      "ExitCode = ?3, "
+      "Reason = CASE WHEN ?1 = 'failed' AND ?3 = 124 AND Timeout > 0 AND "
+      "strftime('%s', 'now') - StartedAt >= Timeout "
+      "THEN 'reached its time limit of ' || Timeout || ' s' ELSE ?4 END "
+      "WHERE ID = ?2;",
       -1, &handle, nullptr);
   std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> update(
       handle, sqlite3_finalize);
@@ -185,6 +193,10 @@ int set_job_state(sqlite3 *db, std::int64_t id, const char *state,
   }
   if (rc == SQLITE_OK && exit_code) {
     rc = sqlite3_bind_int(update.get(), 3, *exit_code);
+  }
+  if (rc == SQLITE_OK && !reason.empty()) {
+    rc = sqlite3_bind_text(update.get(), 4, reason.data(), reason.size(),
+                           SQLITE_STATIC);
   }
   if (rc == SQLITE_OK) {
     rc = sqlite3_step(update.get());
@@ -264,7 +276,9 @@ int reconcile_jobs(sqlite3 *db, const std::vector<std::uint64_t> &held,
       std::cout << "Requeued lost job " << job.id << ", retry "
                 << job.retries + 1 << " of " << max_retries << "\n";
     } else if (!is_held && job.running) {
-      if (set_job_state(db, job.id, "failed") < 0) {
+      if (set_job_state(db, job.id, "failed", std::nullopt,
+                        "lost its worker " + std::to_string(job.retries + 1) +
+                            (job.retries == 0 ? " time" : " times")) < 0) {
         return -1;
       }
       std::cout << "Job " << job.id << " failed: lost " << job.retries + 1
@@ -278,10 +292,10 @@ std::optional<std::vector<JobStatus>> read_jobs(sqlite3 *db, std::int64_t id) {
   // The list cuts each job's args so its reply stays small.
   const char *sql =
       id == 0 ? "SELECT ID, State, Cwd, substr(Job, 1, 100), QueuedAt, "
-                "StartedAt, FinishedAt, ExitCode FROM jobs ORDER BY ID DESC "
-                "LIMIT 20;"
+                "StartedAt, FinishedAt, ExitCode, Reason FROM jobs "
+                "ORDER BY ID DESC LIMIT 20;"
               : "SELECT ID, State, Cwd, Job, QueuedAt, StartedAt, "
-                "FinishedAt, ExitCode FROM jobs WHERE ID = ?;";
+                "FinishedAt, ExitCode, Reason FROM jobs WHERE ID = ?;";
   sqlite3_stmt *handle = nullptr;
   int rc = sqlite3_prepare_v2(db, sql, -1, &handle, nullptr);
   std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> select(
@@ -306,7 +320,8 @@ std::optional<std::vector<JobStatus>> read_jobs(sqlite3 *db, std::int64_t id) {
                   static_cast<std::uint64_t>(sqlite3_column_int64(row, 4)),
                   static_cast<std::uint64_t>(sqlite3_column_int64(row, 5)),
                   static_cast<std::uint64_t>(sqlite3_column_int64(row, 6)),
-                  std::nullopt};
+                  std::nullopt,
+                  text(8)};
     if (sqlite3_column_type(row, 7) != SQLITE_NULL) {
       job.exit_code = sqlite3_column_int(row, 7);
     }
