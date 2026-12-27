@@ -1,6 +1,5 @@
 ## Everyday use
 
-- Job notifications
 - `thump wait <id>`
 - `thump submit --no-retry`
 - Awake and busy time history *

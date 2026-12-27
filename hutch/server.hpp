@@ -21,6 +21,8 @@ struct Settings {
   std::chrono::seconds wake_timeout{default_wake_timeout};
   std::chrono::seconds idle_timeout{1200};
   int max_retries = 2;
+  // Program to run when a job finishes or fails, or null.
+  const char *notify = nullptr;
 };
 
 int run_server(int listener, const char *token, const char *wol_addr,

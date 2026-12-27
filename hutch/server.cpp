@@ -19,6 +19,7 @@
 #include <sys/epoll.h>
 #include <sys/signalfd.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <unordered_map>
 #include <utility>
@@ -31,6 +32,7 @@ int read_log(const std::string &logs_dir, std::uint64_t job_id,
              std::uint64_t &offset, std::string &bytes);
 int clear_log(const std::string &logs_dir, std::uint64_t job_id);
 void delete_old_logs(sqlite3 *db, const std::string &logs_dir);
+void notify(sqlite3 *db, const char *program, std::int64_t job_id);
 
 using Clock = std::chrono::steady_clock;
 
@@ -274,6 +276,19 @@ std::optional<std::string> job_state(sqlite3 *db, std::int64_t id) {
   return jobs->front().state;
 }
 
+// Returns -1 after printing a database error.
+int reconcile(Server &server, const std::vector<std::uint64_t> &held) {
+  std::optional<std::vector<std::int64_t>> failed =
+      reconcile_jobs(server.db, held, server.settings.max_retries);
+  if (!failed) {
+    return -1;
+  }
+  for (std::int64_t id : *failed) {
+    notify(server.db, server.settings.notify, id);
+  }
+  return 0;
+}
+
 // The worker's reply to JobAssign.
 void assignment_replied(const Frame &frame, Server &server) {
   if (!server.assignment || frame.request_id != server.assignment->request_id) {
@@ -312,6 +327,7 @@ void assignment_replied(const Frame &frame, Server &server) {
   if (!cancelled) {
     set_job_state(server.db, job_id, "failed", std::nullopt,
                   reply.message.substr(0, max_reason));
+    notify(server.db, server.settings.notify, job_id);
   }
   server.worker_busy = false;
 }
@@ -342,11 +358,16 @@ Writer finish_job(const std::string &payload, Server &server, int fd) {
             << static_cast<int>(exit_code) << "\n";
   // A cancelled job stays cancelled and only gains its exit code.
   const char *state = exit_code == 0 ? "done" : "failed";
-  if (job_state(server.db, job_id) == "cancelled") {
+  std::optional<std::string> old_state = job_state(server.db, job_id);
+  if (old_state == "cancelled") {
     state = "cancelled";
   }
   if (set_job_state(server.db, job_id, state, exit_code) < 0) {
     return respond(ReplyCode::Failed, "could not record the job's state");
+  }
+  // The worker sends JobFinish again if it missed the reply.
+  if (old_state == "running") {
+    notify(server.db, server.settings.notify, job_id);
   }
   server.worker_busy = false;
   return respond(ReplyCode::Ok);
@@ -667,7 +688,7 @@ Writer register_worker(const std::string &payload, Server &server, int fd,
     return respond(ReplyCode::BadRequest, "malformed Register");
   }
   // Any other running job was lost when Hutch or the worker restarted.
-  if (reconcile_jobs(server.db, held, server.settings.max_retries) < 0) {
+  if (reconcile(server, held) < 0) {
     return respond(ReplyCode::Failed, "could not reconcile jobs");
   }
   // Jobs cancelled while the worker was away.
@@ -938,7 +959,7 @@ int on_timer(Server &server) {
   if (server.lease_deadline && *server.lease_deadline <= now) {
     server.lease_deadline.reset();
     // Any database error is printed, and the jobs wait for the next Register.
-    reconcile_jobs(server.db, {}, server.settings.max_retries);
+    reconcile(server, {});
     wake_worker(server);
   }
   if (server.next_wake && *server.next_wake <= now) {
@@ -961,15 +982,16 @@ int on_timer(Server &server) {
 int run_server(int listener, const char *token, const char *wol_addr,
                sqlite3 *db, const Scripts &scripts, const std::string &logs_dir,
                const Settings &settings) {
-  sigset_t stop_signals;
-  sigemptyset(&stop_signals);
-  sigaddset(&stop_signals, SIGTERM);
-  sigaddset(&stop_signals, SIGINT);
-  if (sigprocmask(SIG_BLOCK, &stop_signals, nullptr) < 0) {
+  sigset_t handled_signals;
+  sigemptyset(&handled_signals);
+  sigaddset(&handled_signals, SIGTERM);
+  sigaddset(&handled_signals, SIGINT);
+  sigaddset(&handled_signals, SIGCHLD); // from programs notify starts
+  if (sigprocmask(SIG_BLOCK, &handled_signals, nullptr) < 0) {
     std::perror("sigprocmask");
     return -1;
   }
-  int signals = signalfd(-1, &stop_signals, SFD_NONBLOCK | SFD_CLOEXEC);
+  int signals = signalfd(-1, &handled_signals, SFD_NONBLOCK | SFD_CLOEXEC);
   if (signals < 0) {
     std::perror("signalfd");
     return -1;
@@ -1008,7 +1030,16 @@ int run_server(int listener, const char *token, const char *wol_addr,
       int fd = events[i].data.fd;
       int result = 0;
       if (fd == signals) {
-        return 0;
+        signalfd_siginfo signal;
+        if (read(signals, &signal, sizeof(signal)) < 0) {
+          std::perror("read(signalfd)");
+          return -1;
+        }
+        if (signal.ssi_signo != SIGCHLD) {
+          return 0;
+        }
+        while (waitpid(-1, nullptr, WNOHANG) > 0) {
+        }
       } else if (fd == listener) {
         result = accept_client(server);
       } else if (auto client = server.clients.find(fd);

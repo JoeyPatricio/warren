@@ -55,6 +55,7 @@ int main(int argc, char **argv) {
               << " < HUTCH_WORKER_TIMEOUT < HUTCH_LEASE_SECONDS\n";
     return 1;
   }
+  settings.notify = std::getenv("HUTCH_NOTIFY");
   sockaddr_in address{};
   address.sin_family = AF_INET;
   address.sin_port = htons(default_port);

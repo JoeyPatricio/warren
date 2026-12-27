@@ -231,8 +231,9 @@ int retry_job(sqlite3 *db, std::int64_t id) {
   return 0;
 }
 
-int reconcile_jobs(sqlite3 *db, const std::vector<std::uint64_t> &held,
-                   int max_retries) {
+std::optional<std::vector<std::int64_t>>
+reconcile_jobs(sqlite3 *db, const std::vector<std::uint64_t> &held,
+               int max_retries) {
   sqlite3_stmt *handle = nullptr;
   int rc = sqlite3_prepare_v2(db,
                               "SELECT ID, State = 'running', Retries FROM jobs "
@@ -258,20 +259,21 @@ int reconcile_jobs(sqlite3 *db, const std::vector<std::uint64_t> &held,
   if (rc != SQLITE_DONE) {
     std::cerr << "Could not read unfinished jobs: " << sqlite3_errmsg(db)
               << "\n";
-    return -1;
+    return std::nullopt;
   }
+  std::vector<std::int64_t> failed;
   for (const Unfinished &job : jobs) {
     bool is_held = std::find(held.begin(), held.end(),
                              static_cast<std::uint64_t>(job.id)) != held.end();
     if (is_held && !job.running) {
       // Requeued or failed when its lease expired, but the worker kept it.
       if (set_job_state(db, job.id, "running") < 0) {
-        return -1;
+        return std::nullopt;
       }
       std::cout << "Worker still has job " << job.id << "\n";
     } else if (!is_held && job.running && job.retries < max_retries) {
       if (retry_job(db, job.id) < 0) {
-        return -1;
+        return std::nullopt;
       }
       std::cout << "Requeued lost job " << job.id << ", retry "
                 << job.retries + 1 << " of " << max_retries << "\n";
@@ -279,13 +281,14 @@ int reconcile_jobs(sqlite3 *db, const std::vector<std::uint64_t> &held,
       if (set_job_state(db, job.id, "failed", std::nullopt,
                         "lost its worker " + std::to_string(job.retries + 1) +
                             (job.retries == 0 ? " time" : " times")) < 0) {
-        return -1;
+        return std::nullopt;
       }
       std::cout << "Job " << job.id << " failed: lost " << job.retries + 1
                 << " times\n";
+      failed.push_back(job.id);
     }
   }
-  return 0;
+  return failed;
 }
 
 std::optional<std::vector<JobStatus>> read_jobs(sqlite3 *db, std::int64_t id) {

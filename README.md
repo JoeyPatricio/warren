@@ -49,8 +49,18 @@ Add optional overrides to the Pi's `.env` before running the installer. For an e
 | `HUTCH_WAKE_RETRY` | 60 | Interval between wake packets while waiting for a worker. |
 | `HUTCH_WAKE_TIMEOUT` | 120 | How long Hutch waits for a worker to register for `thump wake`. |
 | `HUTCH_IDLE_TIMEOUT` | 1200 | Time idle before Hutch requests suspend. |
+| `HUTCH_NOTIFY` | none | Absolute path of a program to run when a job finishes or fails. |
 
 If you change `HUTCH_WAKE_TIMEOUT`, export the same value on the laptop so Thump waits long enough for Hutch's reply. `thump wake --timeout` doesn't need this.
+
+#### Notifications
+
+Hutch runs the `HUTCH_NOTIFY` program with four arguments: the job's ID, `done` or `failed`, the exit code or reason, and the first 200 bytes of its command. Jobs you cancel don't notify. The program runs as the `warren` user and can't read home directories. This one sends a push notification through [ntfy](https://ntfy.sh). Anyone who knows the topic name can read it.
+
+```sh
+#!/bin/sh
+curl -sS -m 30 -H "Title: Job $1 $2" -d "$4 ($3)" https://ntfy.sh/<topic>
+```
 
 ### Workstation
 

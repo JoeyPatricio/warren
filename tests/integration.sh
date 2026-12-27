@@ -34,10 +34,11 @@ printf '#!/bin/sh\necho "$*" >>%s/systemctl\nexit 1\n' "$dir" >"$dir/bin/systemc
 printf '#!/bin/sh\necho "[]"\n' >"$dir/bin/loginctl"
 # Prints the memory in $dir/gpu, and fails without that file.
 printf '#!/bin/sh\nexec cat %s/gpu\n' "$dir" >"$dir/bin/nvidia-smi"
+printf '#!/bin/sh\necho "$*" >>%s/notified\n' "$dir" >"$dir/bin/notify"
 chmod +x "$dir/bin/"*
 export PATH="$dir/bin:$PATH" HUTCH_ADDR=127.0.0.1 HUTCH_TOKEN=test
 
-export HUTCH_LISTEN_ADDR=127.0.0.1 HUTCH_WAKE_RETRY=1 HUTCH_WAKE_TIMEOUT=4
+export HUTCH_NOTIFY="$dir/bin/notify" HUTCH_LISTEN_ADDR=127.0.0.1 HUTCH_WAKE_RETRY=1 HUTCH_WAKE_TIMEOUT=4
 unset HUTCH_CLIENT_TIMEOUT HUTCH_WORKER_TIMEOUT HUTCH_LEASE_SECONDS
 unset HUTCH_IDLE_TIMEOUT HUTCH_MAX_RETRIES
 : >"$dir/scripts"
@@ -134,6 +135,9 @@ test_output() {
   start_worker
   run sh -c 'echo out; echo err >&2; exit 3'
   check "stdout and stderr" "$(thump logs "$id" | tr '\n' ' ')$(state "$id")" "out err failed"
+  wait_for 2 grep -qF "$id failed exit code 3 sh -c echo out; echo err >&2; exit 3" "$dir/notified"
+  check "a failed job notifies" $? 0
+  check "notify programs are reaped" "$(ps -o stat= --ppid $hutch | grep -c Z)" 0
   run no-such-program
   check "a failed exec is in the log" "$(thump logs "$id")" "no-such-program: No such file or directory"
   run sh -c 'seq 200000'
@@ -176,6 +180,7 @@ test_stopping() {
   thump cancel "$id"
   wait_for 10 grep -q "Job $id exited with code 143" "$dir/hutch.log"
   check "cancel stops the job" "$? $(state "$id")" "0 cancelled"
+  check "a cancelled job doesn't notify" "$(grep -c "^$id " "$dir/notified")" 0
 }
 
 test_gpu() {
@@ -257,6 +262,8 @@ test_worker_failures() {
     start_worker
   done
   check "a job lost three times fails" "$(state "$id") $(reason "$id")" "failed lost its worker 3 times"
+  wait_for 2 [ -e "$dir/notified" ]
+  check "and notifies once" "$(cat "$dir/notified")" "$id failed lost its worker 3 times sh -c echo run; sleep 100"
 }
 
 test_storage() {
