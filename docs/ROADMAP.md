@@ -8,7 +8,6 @@
 
 ## Testing and releases
 
-- GitHub Actions CI
 - 1.1 release
 
 ## Later releases
