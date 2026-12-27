@@ -19,7 +19,7 @@ cmake -S . -B build
 cmake --build build
 ```
 
-`ctest --test-dir build` runs the tests on one machine. They need Python 3 and unprivileged user namespaces, and never suspend it.
+`ctest --test-dir build -j9` runs the tests on one machine, all parts at once. They need Python 3 and unprivileged user namespaces, and never suspend it.
 
 On x86-64 Arch Linux, run `tests/reboot.sh build /usr/lib/modules/$(uname -r)/vmlinuz` to test reboot recovery. It needs QEMU and `mkfs.ext4`. It boots both systemd services in one disposable VM, reboots mid-job and checks that the interrupted job runs again and the queued job finishes. The kernel needs built-in virtio PCI, virtio block and ext4 support.
 

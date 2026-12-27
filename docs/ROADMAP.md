@@ -8,7 +8,6 @@
 
 ## Testing and releases
 
-- Parallel integration tests
 - GitHub Actions CI
 - 1.1 release
 

@@ -11,5 +11,8 @@ add_subdirectory(thump)
 add_subdirectory(worker)
 
 enable_testing()
-add_test(NAME integration
-         COMMAND ${PROJECT_SOURCE_DIR}/tests/integration.sh ${PROJECT_BINARY_DIR})
+# Each part spends most of its time waiting, so run them with ctest -j.
+foreach(part waking output stopping gpu protocol hutch_failures worker_failures storage cold_start)
+  add_test(NAME ${part}
+           COMMAND ${PROJECT_SOURCE_DIR}/tests/integration.sh ${PROJECT_BINARY_DIR} ${part})
+endforeach()
