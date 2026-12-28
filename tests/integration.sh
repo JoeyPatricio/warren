@@ -269,8 +269,13 @@ test_worker_failures() {
     start_worker
   done
   check "a job lost three times fails" "$(state "$id") $(reason "$id")" "failed lost its worker 3 times"
-  wait_for 2 [ -e "$dir/notified" ]
   check "and notifies once" "$(cat "$dir/notified")" "$id failed lost its worker 3 times sh -c echo run; sleep 100"
+
+  id=$(thump submit --no-retry -- sh -c 'echo run; sleep 100')
+  wait_for 10 has_output "$id"
+  stop $worker KILL
+  start_worker
+  check "a lost job with --no-retry fails" "$(state "$id") $(reason "$id")" "failed lost its worker 1 time"
 }
 
 test_storage() {

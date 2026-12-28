@@ -1,6 +1,5 @@
 ## Everyday use
 
-- `thump submit --no-retry`
 - Awake and busy time history *
 
 ## Testing and releases

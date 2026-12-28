@@ -23,7 +23,7 @@ Requests go to Hutch except JobAssign, JobCancel and Suspend, which go to the wo
 | Reply | 1 | See above | - |
 | Ping | 2 | - | - |
 | Wake | 3 | u8 hold, optional u32 timeout | u8 already registered |
-| Submit | 4 | job, u8 queue, optional u32 time limit, optional u8 needs GPU | u64 job ID |
+| Submit | 4 | job, u8 queue, optional u32 time limit, optional u8 needs GPU, optional u8 no retry | u64 job ID |
 | ListScripts | 5 | - | string list of names |
 | Hello | 6 | string token | - |
 | Register | 7 | u32 count, u64 job IDs | - |
@@ -66,7 +66,7 @@ States are `queued`, `running`, `done`, `failed` and `cancelled`. Timestamps use
 - The worker runs one job at a time. When both queues have work, Hutch dispatches three Short (2) jobs per Normal (1) job. On Busy, Hutch requeues the assignment and waits for JobFinish.
 - For a job that needs the GPU, the worker checks that at least 80% of the first GPU's memory is free. If not, it answers GpuBusy. Hutch requeues the job, which doesn't count as a loss, and dispatches only jobs that don't need the GPU for 30 seconds. If the worker can't check within 8 seconds, it answers Failed and the job fails.
 - Only one worker can register. Register lists running jobs and unacknowledged completions. Hutch restores listed jobs to `running` if they were requeued or failed as lost, and treats other running jobs as lost.
-- The worker sends Heartbeat every 5 seconds. Each worker frame renews the 60-second lease. Hutch grants the same grace period on startup. When the lease expires, running jobs count as lost. Hutch requeues each job twice and fails it on the third loss.
+- The worker sends Heartbeat every 5 seconds. Each worker frame renews the 60-second lease. Hutch grants the same grace period on startup. When the lease expires, running jobs count as lost. Hutch requeues each job twice and fails it on the third loss. A job submitted with no retry fails on the first.
 - The worker sends a job's stdout and stderr as JobOutput, before its JobFinish. The offset counts from the start of the job's output. After a reconnect the worker resends whatever Hutch hasn't acknowledged, and Hutch skips bytes it already stored. Hutch keeps at most the last 16 MiB of each job's output and clears it when the job is dispatched again or a week after it finished.
 - Logs returns up to 512 KiB of a job's output from the offset, and no bytes at the end of the log. Start is where the bytes begin. It's past the offset if Hutch didn't keep that output, and before it if the log was cleared for a retry. To follow a job, ask again from start plus the byte count until the job has finished and no bytes come back. A cancelled job counts as finished even while it shuts down.
 - Cancel marks a job `cancelled`. For running jobs, JobCancel sends SIGTERM to the process group, then SIGKILL if any of it is still running 10 seconds later. JobFinish waits until the whole group has exited or been killed. JobFinish records the exit code without changing that state. Cancel returns NotFound for unknown IDs and BadRequest for finished jobs. JobCancel returns NotFound if the job already exited.

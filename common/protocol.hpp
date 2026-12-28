@@ -24,8 +24,9 @@ enum class MessageType : std::uint8_t {
   Ping,        // empty
   Wake,        // u8, 1 to hold, then an optional u32 timeout in seconds, 0 to
                // not wait. Ok body: u8, 1 if a worker was already registered
-  Submit,      // JobSpec, u8 Queue, then optional u32 time limit in seconds
-               // and u8, 1 to wait for a free GPU. Ok body: u64 job ID
+  Submit,      // JobSpec, u8 Queue, then optional u32 time limit in seconds,
+               // u8, 1 to wait for a free GPU, and u8, 1 to fail the job the
+               // first time it's lost. Ok body: u64 job ID
   ListScripts, // empty. Ok body: string list of names
   Hello,       // string token. Must be the first frame on a connection
   Register,    // u32 count, u64 job IDs the worker holds. Sent after Hello

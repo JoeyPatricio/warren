@@ -33,6 +33,8 @@ int create_jobs_table(sqlite3 *db) {
       "ALTER TABLE jobs ADD COLUMN Gpu INTEGER NOT NULL DEFAULT 0;",
       // Why the job was requeued or failed.
       "ALTER TABLE jobs ADD COLUMN Reason TEXT;",
+      // 1 if the job fails the first time it is lost.
+      "ALTER TABLE jobs ADD COLUMN NoRetry INTEGER NOT NULL DEFAULT 0;",
   };
   sqlite3_stmt *handle = nullptr;
   int rc = sqlite3_prepare_v2(db, "PRAGMA user_version;", -1, &handle, nullptr);
@@ -68,7 +70,8 @@ int create_jobs_table(sqlite3 *db) {
 std::optional<std::int64_t> queue_job(sqlite3 *db, const char *queue,
                                       const std::string &cwd,
                                       const std::vector<std::string> &job,
-                                      std::uint32_t timeout, bool gpu) {
+                                      std::uint32_t timeout, bool gpu,
+                                      bool no_retry) {
   std::string encoded;
   for (const std::string &arg : job) {
     encoded += arg;
@@ -77,8 +80,8 @@ std::optional<std::int64_t> queue_job(sqlite3 *db, const char *queue,
   sqlite3_stmt *handle = nullptr;
   int rc = sqlite3_prepare_v2(
       db,
-      "INSERT INTO jobs (Kind, Job, Cwd, Queue, Timeout, Gpu, QueuedAt) "
-      "VALUES ('command', ?, ?, ?, ?, ?, "
+      "INSERT INTO jobs (Kind, Job, Cwd, Queue, Timeout, Gpu, NoRetry, "
+      "QueuedAt) VALUES ('command', ?, ?, ?, ?, ?, ?, "
       "CAST(strftime('%s', 'now') AS INTEGER));",
       -1, &handle, nullptr);
   std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> insert(
@@ -99,6 +102,9 @@ std::optional<std::int64_t> queue_job(sqlite3 *db, const char *queue,
   }
   if (rc == SQLITE_OK) {
     rc = sqlite3_bind_int(insert.get(), 5, gpu);
+  }
+  if (rc == SQLITE_OK) {
+    rc = sqlite3_bind_int(insert.get(), 6, no_retry);
   }
   if (rc == SQLITE_OK) {
     rc = sqlite3_step(insert.get());
@@ -235,11 +241,12 @@ std::optional<std::vector<std::int64_t>>
 reconcile_jobs(sqlite3 *db, const std::vector<std::uint64_t> &held,
                int max_retries) {
   sqlite3_stmt *handle = nullptr;
-  int rc = sqlite3_prepare_v2(db,
-                              "SELECT ID, State = 'running', Retries FROM jobs "
-                              "WHERE State IN ('queued', 'running', 'failed') "
-                              "AND ExitCode IS NULL;",
-                              -1, &handle, nullptr);
+  int rc = sqlite3_prepare_v2(
+      db,
+      "SELECT ID, State = 'running', Retries, NoRetry FROM jobs "
+      "WHERE State IN ('queued', 'running', 'failed') "
+      "AND ExitCode IS NULL;",
+      -1, &handle, nullptr);
   std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> select(
       handle, sqlite3_finalize);
   if (rc == SQLITE_OK) {
@@ -249,12 +256,14 @@ reconcile_jobs(sqlite3 *db, const std::vector<std::uint64_t> &held,
     std::int64_t id;
     bool running;
     std::int64_t retries;
+    bool no_retry;
   };
   std::vector<Unfinished> jobs;
   for (; rc == SQLITE_ROW; rc = sqlite3_step(select.get())) {
     jobs.push_back({sqlite3_column_int64(select.get(), 0),
                     sqlite3_column_int(select.get(), 1) != 0,
-                    sqlite3_column_int64(select.get(), 2)});
+                    sqlite3_column_int64(select.get(), 2),
+                    sqlite3_column_int(select.get(), 3) != 0});
   }
   if (rc != SQLITE_DONE) {
     std::cerr << "Could not read unfinished jobs: " << sqlite3_errmsg(db)
@@ -271,7 +280,8 @@ reconcile_jobs(sqlite3 *db, const std::vector<std::uint64_t> &held,
         return std::nullopt;
       }
       std::cout << "Worker still has job " << job.id << "\n";
-    } else if (!is_held && job.running && job.retries < max_retries) {
+    } else if (!is_held && job.running && !job.no_retry &&
+               job.retries < max_retries) {
       if (retry_job(db, job.id) < 0) {
         return std::nullopt;
       }

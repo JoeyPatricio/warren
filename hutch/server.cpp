@@ -418,6 +418,7 @@ Writer handle_submit(const std::string &payload, Server &server) {
   auto queue = static_cast<Queue>(request.get_u8());
   std::uint32_t timeout = request.more() ? request.get_u32() : 0;
   bool gpu = request.more() && request.get_u8() != 0;
+  bool no_retry = request.more() && request.get_u8() != 0;
   if (!request.done() || (queue != Queue::Normal && queue != Queue::Short)) {
     return respond(ReplyCode::BadRequest, "malformed job");
   }
@@ -443,7 +444,7 @@ Writer handle_submit(const std::string &payload, Server &server) {
   }
   std::optional<std::int64_t> id =
       queue_job(server.db, queue == Queue::Short ? "short" : "normal", job.cwd,
-                job.args, timeout, gpu);
+                job.args, timeout, gpu, no_retry);
   if (!id) {
     return respond(ReplyCode::Failed, "could not queue job");
   }

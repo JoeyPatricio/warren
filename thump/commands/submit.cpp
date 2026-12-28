@@ -30,12 +30,16 @@ int run_submit(const Context &context, const Args &args) {
   Queue queue = Queue::Normal;
   int timeout = 0; // 0 for no limit
   bool gpu = false;
+  bool no_retry = false;
   while (form < args.size()) {
     if (args[form] == "--short") {
       queue = Queue::Short;
       ++form;
     } else if (args[form] == "--gpu") {
       gpu = true;
+      ++form;
+    } else if (args[form] == "--no-retry") {
+      no_retry = true;
       ++form;
     } else if (args[form] == "--cwd" && form + 1 < args.size() &&
                !args[form + 1].empty() && args[form + 1][0] != '-') {
@@ -59,19 +63,23 @@ int run_submit(const Context &context, const Args &args) {
     std::cerr << "Usage: thump submit [options] <script>\n"
                  "       thump submit [options] -- <cmd> [args]\n"
                  "       thump submit --list\n"
-                 "Options: --short, --gpu, --cwd <dir>, --timeout <s>\n";
+                 "Options: --short, --gpu, --no-retry, --cwd <dir>, "
+                 "--timeout <s>\n";
     return 2;
   }
   job.args.assign(args.begin() + form, args.end());
   Writer request;
   write_job(request, job);
   request.put_u8(static_cast<std::uint8_t>(queue));
-  // An older Hutch refuses these fields, so send them only when needed. The
-  // time limit comes first, so the GPU flag can't be sent without it.
-  if (timeout != 0 || gpu) {
+  // An older Hutch refuses these fields, so send them only when needed. Each
+  // one can only follow all of those before it.
+  if (timeout != 0 || gpu || no_retry) {
     request.put_u32(timeout);
   }
-  if (gpu) {
+  if (gpu || no_retry) {
+    request.put_u8(gpu ? 1 : 0);
+  }
+  if (no_retry) {
     request.put_u8(1);
   }
   std::optional<std::string> body = send_command(

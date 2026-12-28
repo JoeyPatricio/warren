@@ -21,7 +21,8 @@ int create_jobs_table(sqlite3 *db);
 std::optional<std::int64_t> queue_job(sqlite3 *db, const char *queue,
                                       const std::string &cwd,
                                       const std::vector<std::string> &job,
-                                      std::uint32_t timeout, bool gpu);
+                                      std::uint32_t timeout, bool gpu,
+                                      bool no_retry);
 // Returns the oldest queued job in queue ("short" or "normal"), or nullopt if
 // there is none or after printing a database error. Skips jobs that need the
 // GPU if skip_gpu is set.

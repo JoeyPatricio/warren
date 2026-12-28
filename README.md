@@ -89,7 +89,7 @@ thump logs 1
 
 ## Usage
 
-`thump submit <name>` runs a command saved in Hutch's `scripts` file, and `thump submit -- <command>` runs any other. If the workstation crashes during a job, Hutch retries it up to twice by default.
+`thump submit <name>` runs a command saved in Hutch's `scripts` file, and `thump submit -- <command>` runs any other. If the workstation crashes during a job, Hutch retries it up to twice by default. Add `--no-retry` for a job that isn't safe to run again. It needs the same or a newer release on Hutch.
 
 `thump submit --timeout <seconds>` limits how long a job can run. A job that reaches its limit fails with exit code 124. Time limits need the same or a newer release on Hutch and the worker.
 
