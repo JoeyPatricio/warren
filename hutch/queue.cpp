@@ -35,6 +35,12 @@ int create_jobs_table(sqlite3 *db) {
       "ALTER TABLE jobs ADD COLUMN Reason TEXT;",
       // 1 if the job fails the first time it is lost.
       "ALTER TABLE jobs ADD COLUMN NoRetry INTEGER NOT NULL DEFAULT 0;",
+      // When the workstation was awake and when it ran jobs, in Unix seconds.
+      "CREATE TABLE usage ("
+      "ID INTEGER PRIMARY KEY, "
+      "Kind TEXT NOT NULL CHECK (Kind IN ('awake', 'busy')), "
+      "StartedAt INTEGER NOT NULL, "
+      "EndedAt INTEGER NOT NULL);",
   };
   sqlite3_stmt *handle = nullptr;
   int rc = sqlite3_prepare_v2(db, "PRAGMA user_version;", -1, &handle, nullptr);
@@ -59,7 +65,7 @@ int create_jobs_table(sqlite3 *db) {
                       " PRAGMA user_version = " + std::to_string(i + 1) +
                       "; COMMIT;";
     if (sqlite3_exec(db, sql.c_str(), nullptr, nullptr, nullptr) != SQLITE_OK) {
-      std::cerr << "Could not upgrade the jobs table: " << sqlite3_errmsg(db)
+      std::cerr << "Could not upgrade the database: " << sqlite3_errmsg(db)
                 << "\n";
       return -1;
     }

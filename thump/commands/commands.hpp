@@ -34,4 +34,5 @@ int run_ping(const Context &context, const Args &args);
 int run_status(const Context &context, const Args &args);
 int run_cancel(const Context &context, const Args &args);
 int run_wait(const Context &context, const Args &args);
+int run_history(const Context &context, const Args &args);
 int run_logs(const Context &context, const Args &args);

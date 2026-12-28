@@ -12,7 +12,7 @@ add_subdirectory(worker)
 
 enable_testing()
 # Each part spends most of its time waiting, so run them with ctest -j.
-foreach(part waking output stopping gpu gpu_check protocol hutch_failures worker_failures storage cold_start)
+foreach(part waking output stopping gpu gpu_check protocol hutch_failures worker_failures storage history cold_start)
   add_test(NAME ${part}
            COMMAND ${PROJECT_SOURCE_DIR}/tests/integration.sh ${PROJECT_BINARY_DIR} ${part})
 endforeach()

@@ -1,6 +1,5 @@
 ## Everyday use
 
-- Awake and busy time history *
 
 ## Testing and releases
 

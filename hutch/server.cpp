@@ -1,6 +1,7 @@
 #include "server.hpp"
 #include "common/protocol.hpp"
 #include "queue.hpp"
+#include "usage.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -123,6 +124,8 @@ struct Server {
   std::optional<std::uint64_t> held_since = std::nullopt;
   std::optional<SleepRequest> sleep_request = std::nullopt;
   Clock::time_point next_log_cleanup = Clock::now();
+  UsagePeriod awake{"awake"};
+  UsagePeriod busy{"busy"};
 };
 
 int watch(int epoll, int fd) {
@@ -478,6 +481,14 @@ void track_idle(Server &server) {
   }
 }
 
+// The worker's heartbeats call this often enough to need no timer.
+void track_usage(Server &server) {
+  track_period(server.db, server.awake, server.worker >= 0);
+  // An assignment has not started its job yet, and may find the GPU in use.
+  track_period(server.db, server.busy,
+               server.worker_busy && !server.assignment);
+}
+
 // Returns false if the send failed. The worker's connection then closes.
 bool send_suspend(Server &server, bool skip_desk_check) {
   Writer request;
@@ -645,6 +656,28 @@ Writer handle_status(const std::string &payload, Server &server) {
   return reply;
 }
 
+Writer handle_history(const std::string &payload, Server &server) {
+  Reader request(payload);
+  std::uint32_t count = request.get_u32();
+  std::vector<std::uint64_t> times;
+  for (std::uint32_t i = 0; i < count && i <= max_history_days; ++i) {
+    times.push_back(request.get_u64());
+  }
+  if (!request.done() || !std::is_sorted(times.begin(), times.end())) {
+    return respond(ReplyCode::BadRequest, "malformed History");
+  }
+  Writer reply = respond(ReplyCode::Ok);
+  for (std::size_t i = 1; i < times.size(); ++i) {
+    std::optional<Usage> usage = read_usage(server.db, times[i - 1], times[i]);
+    if (!usage) {
+      return respond(ReplyCode::Failed, "could not read the history");
+    }
+    reply.put_u64(usage->awake);
+    reply.put_u64(usage->busy);
+  }
+  return reply;
+}
+
 Writer handle_logs(const std::string &payload, Server &server) {
   Reader request(payload);
   std::uint64_t id = request.get_u64();
@@ -773,6 +806,8 @@ std::optional<Writer> handle_request(const Frame &frame, Server &server, int fd,
     return handle_output(frame.payload, server, fd);
   case MessageType::Status:
     return handle_status(frame.payload, server);
+  case MessageType::History:
+    return handle_history(frame.payload, server);
   case MessageType::Logs:
     return handle_logs(frame.payload, server);
   case MessageType::Reply:
@@ -847,6 +882,7 @@ int close_client(Server &server, int fd) {
     server.suspend_request.reset();
     answer_sleep(server, ReplyCode::Failed,
                  "the worker disconnected before answering");
+    track_usage(server);
     wake_worker(server);
   } else if (server.sleep_request && server.sleep_request->fd == fd) {
     server.sleep_request.reset();
@@ -909,6 +945,7 @@ int read_client(Server &server, int fd, Client &client) {
     send_cancels(server);
     dispatch(server);
     track_idle(server);
+    track_usage(server);
   }
 }
 

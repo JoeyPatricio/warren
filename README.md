@@ -109,6 +109,8 @@ thump logs 1
 
 `thump logs <id>` shows the end of a job's output, up to 16 MiB, even while the workstation sleeps. Hutch deletes it a week after the job finished. Add `-f` to follow a running job. Python holds back its output unless it runs as `python -u`.
 
+`thump history [days]` shows how long the workstation was awake and how long it ran jobs, for each of the last 7 days by default and up to 90. Hutch records this from release 1.1 on.
+
 For the services' own logs, run `journalctl -fu hutch` on the Pi or `journalctl -fu 'warren-worker@*'` on the workstation.
 
 [Protocol](docs/protocol.md) | [Roadmap](docs/ROADMAP.md)

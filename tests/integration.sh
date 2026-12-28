@@ -75,7 +75,8 @@ resent() { [ "$(grep -c 'Wake packets sent' "$dir/hutch.log")" -ge 2 ]; }
 has_output() { [ -n "$(thump logs "$1")" ]; }
 sum() { cksum | tr '\n' ' '; }
 sql() { python3 -c 'import sqlite3, sys
-with sqlite3.connect(sys.argv[1]) as db: db.execute(sys.argv[2])' "$dir/hutch.db" "$1"; }
+with sqlite3.connect(sys.argv[1]) as db:
+  for row in db.execute(sys.argv[2]): print(*row)' "$dir/hutch.db" "$1"; }
 
 json() { python3 -c "import json, sys; j = json.load(sys.stdin); print($1)"; }
 
@@ -301,6 +302,19 @@ test_storage() {
   check "the worker asks systemd to suspend" $? 0
   wait_for 10 awake
   check "the worker registers again afterwards" $? 0
+}
+
+test_history() {
+  start_worker
+  run sleep 2
+  stop $worker
+  wait_for 5 grep -q 'Worker disconnected' "$dir/hutch.log"
+  check "awake and busy time is recorded" "$(sql "SELECT Kind, EndedAt - StartedAt BETWEEN 1 AND 5 FROM usage ORDER BY Kind" | tr '\n' ' ')" "awake 1 busy 1 "
+  today=$(date -d 'today 00:00' +%s)
+  sql "DELETE FROM usage"
+  sql "INSERT INTO usage (Kind, StartedAt, EndedAt) VALUES ('awake', $today - 7200, $today + 5400), ('busy', $today - 300, $today - 60)"
+  check "history splits periods at midnight" "$(thump history 2 | awk '{ print $2, $3, $4, $5 }' | tr '\n' ',')" "AWAKE BUSY  ,2h 00m 0h 04m,1h 30m 0h 00m,3h 30m 0h 04m,"
+  start_worker
 }
 
 test_cold_start() {

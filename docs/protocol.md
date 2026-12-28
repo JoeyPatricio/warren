@@ -37,6 +37,7 @@ Requests go to Hutch except JobAssign, JobCancel and Suspend, which go to the wo
 | Sleep | 15 | - | u8 no worker registered |
 | JobOutput | 16 | u64 job ID, u64 offset, string bytes | - |
 | Logs | 17 | u64 job ID, u64 offset | u64 start, u8 finished, string bytes |
+| History | 18 | u32 count, u64 times | u64 awake and u64 busy for each pair of neighboring times |
 
 Flags use 0 for false and 1 for true. Reply codes are Ok (0), BadRequest (1), NotFound (2), Failed (3), Unauthorized (4), Busy (5) and GpuBusy (6).
 
@@ -72,6 +73,10 @@ States are `queued`, `running`, `done`, `failed` and `cancelled`. Timestamps use
 - Cancel marks a job `cancelled`. For running jobs, JobCancel sends SIGTERM to the process group, then SIGKILL if any of it is still running 10 seconds later. JobFinish waits until the whole group has exited or been killed. JobFinish records the exit code without changing that state. Cancel returns NotFound for unknown IDs and BadRequest for finished jobs. JobCancel returns NotFound if the job already exited.
 - A time limit is in seconds, and 0 means none. The worker counts it from each start of the job, so a retry gets the full time. At the limit it stops the job like JobCancel does and reports exit code 124. While Hutch is unreachable, the worker can act up to about 30 seconds late.
 - Signal exits use 128 plus the signal number. Failed `chdir` or `exec` returns 127.
+
+## History
+
+Hutch records when a worker is registered as awake time and when that worker has a job as busy time. History takes up to 91 ascending Unix times and returns the seconds awake and busy between each one and the next. The client picks the times, so days start at its own midnight. A period in progress is saved once a minute, so its last minute can be missing.
 
 ## Power
 

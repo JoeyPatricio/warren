@@ -17,6 +17,9 @@ constexpr std::chrono::seconds heartbeat_interval{5};
 // waits longer than Hutch does.
 constexpr std::chrono::seconds default_wake_timeout{120};
 
+// The most days one History request can cover.
+constexpr int max_history_days = 90;
+
 // These values go on the wire: append new ones, never renumber. A frame from a
 // newer release can hold a value not listed here.
 enum class MessageType : std::uint8_t {
@@ -43,6 +46,8 @@ enum class MessageType : std::uint8_t {
   JobOutput,   // u64 job ID, u64 offset, string bytes. Sent by the worker
   Logs,        // u64 job ID, u64 offset. Ok body: u64 start, u8 1 if the job
                // finished, string bytes
+  History,     // u32 count, ascending u64 Unix times. Ok body: u64 seconds
+               // awake and u64 seconds busy between each time and the next
 };
 
 enum class ReplyCode : std::uint8_t {
